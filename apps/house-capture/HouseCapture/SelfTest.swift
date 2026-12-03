@@ -135,6 +135,35 @@ final class SelfTest {
     expect(OC.needsDetail(.sides, unsure: 0.35) && !OC.needsDetail(.sides, unsure: 0.08), "bar frames need detail close-ups, plain cabinets don't")
     expect(OC.need(item("storage", SIMD3(0.2, 0.2, 0.2)), unsure: nil) == nil, "small things get no ask")
 
+    // pull it out: a chair facing a desk right in front of it
+    let chairBox = OC.Box(transform: office.transform, dimensions: office.dimensions) // front +Z
+    var deskAt = matrix_identity_float4x4
+    deskAt.columns.3 = SIMD4<Float>(0, 0.375, 0.3 + 0.35 + 0.05, 1) // desk edge 0.05 m in front of the chair
+    let desk = OC.Box(transform: deskAt, dimensions: SIMD3(1.4, 0.75, 0.7))
+    let pull = OC.pullOut(office, unsure: 0.09, box: chairBox, others: [desk])
+    expect(pull.ask && pull.blocked[OC.frontSector(chairBox)], "a chair under a desk gets the pull-out ask")
+    expect(!OC.pullOut(office, unsure: 0.09, box: chairBox, others: []).ask, "a free chair gets no pull-out ask")
+    expect(!OC.pullOut(office, unsure: 0.35, box: chairBox, others: [desk]).ask, "an exercise-bike 'chair' is not movable")
+    let bedBox = OC.Box(transform: bed.transform, dimensions: bed.dimensions)
+    expect(!OC.pullOut(bed, unsure: nil, box: bedBox, others: [desk]).ask, "a bed is never pulled out")
+    var pass = OC.Pass(item: office)
+    expect(OC.advance(pass) == .pullOut, "the pass waits until it is moved")
+    var moved = matrix_identity_float4x4
+    moved.columns.3 = SIMD4<Float>(0, 0.55, -1.0, 1)
+    let away = OC.Item(id: UUID(), category: "chair", attributes: [:], transform: moved, dimensions: office.dimensions)
+    if let now = OC.track(pass, items: [away]) {
+      pass.current = now
+      pass.moved = OC.centreDistance(now, pass.home)
+    }
+    expect(abs(pass.moved - 1.0) < 1e-3, "a new RoomPlan id of the same category is followed")
+    expect(OC.advance(pass) == .walk, "1 m out starts the walk")
+    pass.stage = .walk
+    expect(OC.advance(pass) == .walk, "the walk waits for the photos")
+    pass.stage = .putBack
+    expect(OC.advance(pass) == .putBack, "put back waits until it is home")
+    pass.moved = 0.1
+    expect(OC.advance(pass) == .done, "back home ends the pass")
+
     let box = OC.Box(transform: bed.transform, dimensions: bed.dimensions)
     expect(abs(box.edgeDistance(SIMD2(1, 0)) - 0.8) < 1e-4, "edge distance along x is the half width")
     let free = OC.reachability(box, outline: [], obstacles: [])

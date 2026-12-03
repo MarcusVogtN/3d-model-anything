@@ -24,6 +24,30 @@ enum ScanHelperText {
   // objects (bed, sofa, chair, ...): rings on the floor
   static let orbitCloser = "Come within 1 m and walk slowly around it"
   static let orbitKeepGoing = "Good: keep walking slowly around it"
+  // pull it out (a chair under a desk): asked after the room scan
+  static func pullOutLater(_ name: String) -> String { name + ": other furniture hides it. You'll pull it out at the end" }
+  static func pullOutTitle(_ name: String) -> String { "Pull the " + name.lowercased() + " out?" }
+  static let pullOutDetail = "Other furniture hides part of it. Pull it about 1 m out to free floor, walk slowly around it, then put it back. About 1 minute."
+  static let start = "Start"
+  static let skip = "Skip"
+  static func passPullOut(_ name: String) -> String { "Pull the " + name.lowercased() + " about 1 m out to free floor" }
+  static func passPutBack(_ name: String) -> String { "Done! Put the " + name.lowercased() + " back on the blue ring" }
+  static func passStep(_ stage: ObjectCheck.PassStage) -> String {
+    switch stage {
+    case .pullOut: return "1/3 Pull it out"
+    case .walk: return "2/3 Walk around it"
+    case .putBack: return "3/3 Put it back"
+    case .done, .cancelled: return ""
+    }
+  }
+  static func passButton(_ stage: ObjectCheck.PassStage) -> String {
+    switch stage {
+    case .pullOut: return "It's out"
+    case .walk: return "Done"
+    default: return "It's back"
+    }
+  }
+  static let cancel = "Cancel"
   static let detailCloseUp = "Go within 80 cm of it and hold still for a detail photo"
   static func object(_ name: String, _ action: String) -> String { name + ": " + action }
   static func walkTo(_ name: String) -> String { "Walk to the " + name.lowercased() + " with the orange ring" }

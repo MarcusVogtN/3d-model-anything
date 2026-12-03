@@ -11,6 +11,7 @@ struct CaptureScreen: View {
   @State private var almostDone = false
   @State private var almostDoneSpots = 0
   @State private var almostDoneObjects: [String] = []
+  @State private var pullOutAsk: ScanHelper.PullOut?
   @FocusState private var nameFocused: Bool
   @Environment(\.scenePhase) private var scenePhase
   static let roomSuggestions = ["Living room", "Kitchen", "Dining room", "Office", "Bedroom", "Primary bedroom", "Bathroom", "Hallway", "Basement", "Playroom", "Laundry", "Garage"]
@@ -79,6 +80,7 @@ struct CaptureScreen: View {
       Button("Keep scanning", role: .cancel) {}
     }
     .sheet(isPresented: $almostDone) { almostDoneSheet }
+    .sheet(item: $pullOutAsk) { pullOutSheet($0) }
     .sheet(isPresented: $reviewing) {
       if let source = controller.reviewSource {
         NavigationStack { ScanReview(source: source).toolbar { Button("Done") { reviewing = false } } }
@@ -335,6 +337,7 @@ struct CaptureScreen: View {
       if controller.captureReady {
         // one instruction at a time: the scan helper's hint first, else the coverage tips
         ScanHelperHUD(helper: controller.scanHelper, fallback: coverageTips)
+        ObjectPassCard(helper: controller.scanHelper)
         if controller.captureBudget.constrained { Text("Reducing background capture to keep scanning responsive.").font(.caption).foregroundStyle(.white) }
       }
       HStack(spacing: 14) {
@@ -378,6 +381,12 @@ struct CaptureScreen: View {
   /// Before finishing: one simple sheet when hard spots or big gaps remain. Never blocks finishing.
   private func finishTapped() {
     let helper = controller.scanHelper
+    if helper.pass != nil { helper.cancelPass() } // finishing ends a pass that is still running
+    // first: movable things hidden by other furniture (one at a time; Skip moves on)
+    if !helper.guiding, helper.pass == nil, let ask = helper.pullOuts.first {
+      pullOutAsk = ask
+      return
+    }
     let gaps = controller.stats.percent < ScanHelper.finishGapPercent
     if !helper.guiding, helper.openSpots > 0 || helper.openObjects > 0 || gaps {
       almostDoneSpots = helper.openSpots
@@ -386,6 +395,31 @@ struct CaptureScreen: View {
     } else {
       controller.finishRoom()
     }
+  }
+
+  private func pullOutSheet(_ ask: ScanHelper.PullOut) -> some View {
+    VStack(spacing: 14) {
+      Image(systemName: "chair.fill").font(.title).foregroundStyle(.orange)
+      Text(ScanHelperText.pullOutTitle(ask.name)).font(.title3.weight(.semibold)).multilineTextAlignment(.center)
+      Text(ScanHelperText.pullOutDetail).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+      Button {
+        pullOutAsk = nil
+        controller.scanHelper.startPass(ask.id)
+      } label: {
+        Text(ScanHelperText.start).frame(maxWidth: .infinity)
+      }
+      .buttonStyle(.borderedProminent)
+      .controlSize(.large)
+      Button(ScanHelperText.skip) {
+        pullOutAsk = nil
+        controller.scanHelper.skipPullOut(ask.id)
+        // then the next ask (or the usual finish check), after this sheet has closed
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { finishTapped() }
+      }
+      .font(.footnote)
+    }
+    .padding()
+    .presentationDetents([.height(330)])
   }
 
   private var almostDoneSheet: some View {

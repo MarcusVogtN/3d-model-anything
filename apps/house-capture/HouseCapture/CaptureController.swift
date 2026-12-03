@@ -1522,6 +1522,7 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
     var k = shot.intrinsics
     k.columns.0.x *= Float(scale); k.columns.1.y *= Float(scale); k.columns.2.x *= Float(scale); k.columns.2.y *= Float(scale)
     let size = CGSize(width: (shot.resolution.width * scale).rounded(), height: (shot.resolution.height * scale).rounded())
+    let tag = scanHelper.photoTag
     let record = PhotoRecord(
       file: "photos/\(fileName)",
       room: roomIndex,
@@ -1534,9 +1535,11 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
       manual: manual,
       exposure: shot.exposure,
       blurPixels: manual ? nil : shot.blur * Float(scale),
-      pass: "scan",
+      pass: tag == nil ? "scan" : "object",
       highRes: shot.highRes,
-      camera: shot.camera
+      camera: shot.camera,
+      object: tag?.object,
+      objectStage: tag?.stage
     )
     let view = PhotoView(transform: shot.transform)
     let enginePhoto = CoverageEngine.Photo(

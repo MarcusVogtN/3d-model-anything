@@ -72,7 +72,12 @@ Documents/Houses/<house>/
                               warnings: { slowSeconds, darkSeconds, glareSeconds } }; listed in manifest.hardAreas
     helper/room-N-objects.json  object check per room: { version: 1, room, objects: [{ id, category, attributes,
                               need: "orbit"|"sides"|null, center, dimensions, unsure, sectors[8] (photo counts),
-                              reachable[8], above, needAbove, closeups, needCloseups, done }] }; listed in manifest.objectChecks
+                              reachable[8], above, needAbove, closeups, needCloseups, done,
+                              pullOut, furnitureBlocked[8], pass: { stage, home[16], photos, sectors[8], closeups, done } | null }] };
+                              listed in manifest.objectChecks. pullOut = movable (chair, small table) and hidden by other
+                              furniture: after the room scan the app asks to pull it out, walk around it, put it back.
+                              Those photos have pass "object", object (RoomPlan id) and objectStage (pullOut|walk|putBack):
+                              walk photos show the object away from its home place — use them for its model, not the room.
 ```
 
 **Coordinates**: each session is in its own ARKit world: meters, +Y up (gravity), right-handed

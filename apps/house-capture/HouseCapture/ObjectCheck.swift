@@ -360,6 +360,118 @@ enum ObjectCheck {
     }
   }
 
+  // MARK: pull it out (movable things whose sides other furniture hides)
+  //
+  // An office chair under a desk: its front can't be photographed. After the room scan the app asks
+  // to pull it out to free floor, walk around it, and put it back ("object pass"). The room keeps the
+  // chair's home place (RoomPlan sees it back there); the pass photos only build the chair's model.
+
+  /// m out from the box edge: another object's footprint here hides that side
+  static let pullProbes: [Float] = [0.15, 0.35]
+  /// tables at most this wide / high are easy to move
+  static let movableTable: Float = 0.8
+  /// the pass sees the object as pulled out / put back at these centre distances from home (m)
+  static let movedDistance: Float = 0.4
+  static let backDistance: Float = 0.25
+  /// a re-identified object (new RoomPlan id) is followed up to this far (m)
+  static let trackRadius: Float = 1.5
+
+  /// easy to pull out: chairs (not bar frames such as an exercise bike) and small tables
+  static func movable(_ item: Item, unsure: Float?) -> Bool {
+    let d = item.dimensions
+    if item.category == "chair" {
+      guard let unsure else { return true }
+      return unsure <= unsureFrame
+    }
+    if item.category == "table" { return Swift.max(d.x, d.z) <= movableTable && d.y <= movableTable }
+    return false
+  }
+
+  /// RoomPlan objects face +Z
+  static func frontSector(_ box: Box) -> Int {
+    HardAreas.sector(of: box.center + box.axisZ, around: box.center)
+  }
+
+  /// per sector: another object's footprint is right next to (or over) that side
+  static func furnitureBlocked(_ box: Box, others: [Box]) -> [Bool] {
+    (0..<sectorCount).map { (s: Int) -> Bool in
+      let d: SIMD2<Float> = HardAreas.sectorDirection(s)
+      let e: Float = box.edgeDistance(d)
+      return pullProbes.contains { (g: Float) -> Bool in
+        let x: Float = box.center.x + d.x * (e + g)
+        let z: Float = box.center.z + d.y * (e + g)
+        return others.contains { $0.inside2(x, z, pad: 0.05) }
+      }
+    }
+  }
+
+  /// true when a movable object's front, or 2+ of its sides, are hidden by other furniture
+  static func pullOut(_ item: Item, unsure: Float?, box: Box, others: [Box]) -> (ask: Bool, blocked: [Bool]) {
+    guard movable(item, unsure: unsure) else { return (false, []) }
+    let blocked = furnitureBlocked(box, others: others)
+    let count = blocked.filter { $0 }.count
+    return (blocked[frontSector(box)] || count >= 2, blocked)
+  }
+
+  enum PassStage: String, Codable {
+    case pullOut, walk, putBack, done, cancelled
+  }
+
+  /// One "pull it out" pass
+  struct Pass {
+    var id: UUID
+    var category: String
+    var homeTransform: simd_float4x4
+    var dimensions: SIMD3<Float>
+    var home: Box
+    var current: Box
+    var stage: PassStage = .pullOut
+    /// sharp photos taken while walking around it
+    var views: [HardAreas.View] = []
+    var status: Status?
+    /// centre distance from home (m)
+    var moved: Float = 0
+
+    init(item: Item) {
+      id = item.id
+      category = item.category
+      homeTransform = item.transform
+      dimensions = item.dimensions
+      home = Box(transform: item.transform, dimensions: item.dimensions)
+      current = home
+    }
+  }
+
+  static func centreDistance(_ a: Box, _ b: Box) -> Float {
+    simd_distance(SIMD2<Float>(a.center.x, a.center.z), SIMD2<Float>(b.center.x, b.center.z))
+  }
+
+  /// The pass object in a live RoomPlan update: same id, else the same category nearest where it was last seen
+  static func track(_ p: Pass, items: [Item]) -> Box? {
+    if let same = items.first(where: { $0.id == p.id }) { return Box(transform: same.transform, dimensions: same.dimensions) }
+    var best: Box?
+    var bestDistance: Float = trackRadius
+    for i in items where i.category == p.category {
+      let b = Box(transform: i.transform, dimensions: i.dimensions)
+      let d = centreDistance(b, p.current)
+      if d < bestDistance {
+        best = b
+        bestDistance = d
+      }
+    }
+    return best
+  }
+
+  /// The stage after this live update (buttons can also move it on by hand)
+  static func advance(_ p: Pass) -> PassStage {
+    switch p.stage {
+    case .pullOut: return p.moved >= movedDistance ? .walk : .pullOut
+    case .walk: return (p.status?.done ?? false) ? .putBack : .walk
+    case .putBack: return p.moved <= backDistance ? .done : .putBack
+    case .done, .cancelled: return p.stage
+    }
+  }
+
   // MARK: export (helper/room-N-objects.json)
 
   struct File: Codable {
@@ -378,6 +490,20 @@ enum ObjectCheck {
       var closeups: Int
       var needCloseups: Int
       var done: Bool
+      /// movable and hidden by other furniture: the app asks to pull it out
+      var pullOut: Bool
+      var furnitureBlocked: [Bool]
+      var pass: PassFile?
+    }
+    struct PassFile: Codable {
+      /// how far the pass got: pullOut, walk, putBack, done, cancelled
+      var stage: String
+      /// home place (where the room has it), column-major 4×4
+      var home: [Float]
+      var photos: Int
+      var sectors: [Int]
+      var closeups: Int
+      var done: Bool
     }
     var version = 1
     var room: Int
@@ -389,6 +515,18 @@ enum ObjectCheck {
     var box: Box
     var unsure: Float?
     var status: Status?
+    var pullOut = false
+    var blocked: [Bool] = []
+    /// the pull-it-out pass for this object (running or finished)
+    var pass: Pass?
+  }
+
+  static func passFile(_ p: Pass) -> File.PassFile {
+    let t = p.homeTransform
+    let home: [Float] = [t.columns.0, t.columns.1, t.columns.2, t.columns.3].flatMap { [$0.x, $0.y, $0.z, $0.w] }
+    return File.PassFile(
+      stage: p.stage.rawValue, home: home, photos: p.views.count, sectors: p.status?.counts ?? [],
+      closeups: p.status?.closeups ?? 0, done: p.status?.done ?? false)
   }
 
   static func file(room: Int, results: [Result]) -> File {
@@ -400,7 +538,8 @@ enum ObjectCheck {
         unsure: r.unsure.map { ($0 * 1000).rounded() / 1000 },
         sectors: r.status?.counts ?? [], reachable: r.status?.reachable ?? [],
         above: r.status?.above ?? 0, needAbove: r.status?.needAbove ?? false,
-        closeups: r.status?.closeups ?? 0, needCloseups: r.status?.needCloseups ?? 0, done: r.status?.done ?? true)
+        closeups: r.status?.closeups ?? 0, needCloseups: r.status?.needCloseups ?? 0, done: r.status?.done ?? true,
+        pullOut: r.pullOut, furnitureBlocked: r.blocked, pass: r.pass.map(passFile))
     }
     return File(room: room, objects: list)
   }

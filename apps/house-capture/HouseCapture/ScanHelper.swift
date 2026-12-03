@@ -134,6 +134,8 @@ final class HardAreaWorker: @unchecked Sendable {
     var clusters: [HardAreas.Cluster]
     var floorY: Float?
     var objects: [ObjectCheck.Result]
+    /// the running pull-it-out pass
+    var pass: ObjectCheck.Pass?
     var overlay: Overlay?
   }
 
@@ -153,6 +155,10 @@ final class HardAreaWorker: @unchecked Sendable {
   /// tall mesh only (ObjectCheck.orbitObstacleMinHeight..): blocks a walk-around
   private var tallObstacles: Set<HardAreas.Cell> = []
   private var items: [ObjectCheck.Item] = []
+  private var pass: ObjectCheck.Pass?
+  /// finished or cancelled passes, and pull-outs the user skipped
+  private var passes: [UUID: ObjectCheck.Pass] = [:]
+  private var skipped: Set<UUID> = []
 
   /// most voxels drawn in the AR view
   static let maxDrawnVoxels = 3000
@@ -176,6 +182,9 @@ final class HardAreaWorker: @unchecked Sendable {
       self.obstacles = []
       self.tallObstacles = []
       self.items = []
+      self.pass = nil
+      self.passes = [:]
+      self.skipped = []
     }
   }
 
@@ -189,7 +198,32 @@ final class HardAreaWorker: @unchecked Sendable {
   }
 
   func addPhoto(_ v: HardAreas.View) {
-    queue.async { self.photos.append(v) }
+    queue.async {
+      self.photos.append(v)
+      if self.pass?.stage == .walk { self.pass?.views.append(v) }
+    }
+  }
+
+  /// Start "pull it out" for an object of the live room
+  func startPass(id: UUID) {
+    queue.async {
+      guard self.pass == nil, let item = self.items.first(where: { $0.id == id }) else { return }
+      self.skipped.remove(id)
+      self.pass = ObjectCheck.Pass(item: item)
+    }
+  }
+
+  /// The pass buttons: on to a stage by hand ("It's out", "Done", "It's back", "Cancel")
+  func setPassStage(_ stage: ObjectCheck.PassStage) {
+    queue.async {
+      guard var p = self.pass else { return }
+      p.stage = stage
+      self.storePass(p)
+    }
+  }
+
+  func skipPullOut(id: UUID) {
+    queue.async { self.skipped.insert(id) }
   }
 
   func setObstacles(_ cells: Set<HardAreas.Cell>) {
@@ -226,9 +260,10 @@ final class HardAreaWorker: @unchecked Sendable {
     guard accepted else { return }
     queue.async {
       let (clusters, keys) = self.compute()
+      self.updatePass()
       let objects = self.computeObjects()
-      let overlay = Self.overlay(clusters: clusters, keys: keys, objects: objects, floorY: self.floorY)
-      let result = Result(generation: self.generation, clusters: clusters, floorY: self.floorY, objects: objects, overlay: overlay)
+      let overlay = Self.overlay(clusters: clusters, keys: keys, objects: objects, pass: self.pass, floorY: self.floorY)
+      let result = Result(generation: self.generation, clusters: clusters, floorY: self.floorY, objects: objects, pass: self.pass, overlay: overlay)
       self.lock.withLock { self._refreshBusy = false }
       done(result)
     }
@@ -325,19 +360,56 @@ final class HardAreaWorker: @unchecked Sendable {
     return (clusters, groups)
   }
 
+  /// a running pass follows its object, checks the walk-around photos and moves on by itself
+  private func updatePass() {
+    guard var p = pass else { return }
+    if let now = ObjectCheck.track(p, items: items) {
+      p.current = now
+      p.moved = ObjectCheck.centreDistance(now, p.home)
+    }
+    if p.stage == .walk || p.status != nil {
+      let reachable = ObjectCheck.reachability(p.current, outline: outline, obstacles: tallObstacles)
+      p.status = ObjectCheck.status(p.current, need: .orbit, views: p.views, floorY: floorY, reachable: reachable, detail: true)
+    }
+    p.stage = ObjectCheck.advance(p)
+    storePass(p)
+  }
+
+  private func storePass(_ p: ObjectCheck.Pass) {
+    if p.stage == .done || p.stage == .cancelled {
+      passes[p.id] = p
+      pass = nil
+    } else {
+      pass = p
+    }
+  }
+
   private func computeObjects() -> [ObjectCheck.Result] {
     let floor = floorY
+    let boxes = items.map { ObjectCheck.Box(transform: $0.transform, dimensions: $0.dimensions) }
     var out: [ObjectCheck.Result] = []
     out.reserveCapacity(items.count)
-    for item in items {
-      let box = ObjectCheck.Box(transform: item.transform, dimensions: item.dimensions)
+    for (n, item) in items.enumerated() {
+      let box = boxes[n]
+      // during a pass the moved object (maybe under a new RoomPlan id) is the pass's, not a new thing
+      if let p = pass, item.id != p.id, ObjectCheck.centreDistance(box, p.current) < 0.05 { continue }
       let unsure = ObjectCheck.unsure(box, grid: grid)
       var r = ObjectCheck.Result(item: item, box: box, unsure: unsure, status: nil)
+      var others = boxes
+      others.remove(at: n)
+      let pull = ObjectCheck.pullOut(item, unsure: unsure, box: box, others: others)
+      r.pullOut = pull.ask && !skipped.contains(item.id)
+      r.blocked = pull.blocked
+      r.pass = pass?.id == item.id ? pass : passes[item.id]
       if let need = ObjectCheck.need(item, unsure: unsure) {
         let cells = need == .orbit ? tallObstacles : obstacles
         let reachable = ObjectCheck.reachability(box, outline: outline, obstacles: cells)
         let detail = ObjectCheck.needsDetail(need, unsure: unsure)
         r.status = ObjectCheck.status(box, need: need, views: photos, floorY: floor, reachable: reachable, detail: detail)
+      }
+      if let done = passes[item.id], done.stage == .done { // its walk-around happened in the pass
+        r.status?.done = true
+        r.status?.missing = []
       }
       out.append(r)
     }
@@ -346,7 +418,7 @@ final class HardAreaWorker: @unchecked Sendable {
 
   /// translucent cubes: purple = hard, green = cluster done; object rings on the floor:
   /// one arc per side, green = photographed, orange = still needed, grey = can't be reached
-  private static func overlay(clusters: [HardAreas.Cluster], keys: [[HardAreas.Key]], objects: [ObjectCheck.Result], floorY: Float?) -> Overlay? {
+  private static func overlay(clusters: [HardAreas.Cluster], keys: [[HardAreas.Key]], objects: [ObjectCheck.Result], pass: ObjectCheck.Pass?, floorY: Float?) -> Overlay? {
     var positions: [Float] = []
     var colors: [Float] = []
     var indices: [UInt32] = []
@@ -383,35 +455,51 @@ final class HardAreaWorker: @unchecked Sendable {
     }
     let orange: [Float] = [1.0, 0.58, 0.1, 1]
     let grey: [Float] = [0.6, 0.6, 0.6, 0.5]
-    for o in objects {
-      guard let s = o.status else { continue }
-      let y = (floorY ?? o.box.bottom) + 0.02
+    let blue: [Float] = [0.25, 0.6, 1.0, 1]
+    func ring(_ box: ObjectCheck.Box, _ color: (Int) -> [Float]) {
+      let y: Float = (floorY ?? box.bottom) + 0.02
       for sector in 0..<ObjectCheck.sectorCount {
-        let color = s.full(sector) || s.done ? green : (s.reachable[sector] ? orange : grey)
+        let c = color(sector)
         let mid = HardAreas.sectorDirection(sector)
         let midAngle: Float = atan2(mid.y, mid.x)
         let halfArc: Float = Float.pi / Float(ObjectCheck.sectorCount) - ringGap
         let a0: Float = midAngle - halfArc
-        let a1: Float = midAngle + halfArc
+        let step: Float = 2 * halfArc / Float(ringSteps)
         for k in 0..<ringSteps {
           let first = UInt32(positions.count / 3)
-          let span: Float = a1 - a0
-          let step: Float = span / Float(ringSteps)
           let start: Float = a0 + step * Float(k)
           for a in [start, start + step] {
             let d = SIMD2<Float>(cos(a), sin(a))
-            let r: Float = o.box.edgeDistance(d) + ringOffset
-            for w in [r - ringWidth / 2, r + ringWidth / 2] {
-              let px: Float = o.box.center.x + d.x * w
-              let pz: Float = o.box.center.z + d.y * w
+            let r: Float = box.edgeDistance(d) + ringOffset
+            for wd in [r - ringWidth / 2, r + ringWidth / 2] {
+              let px: Float = box.center.x + d.x * wd
+              let pz: Float = box.center.z + d.y * wd
               positions.append(contentsOf: [px, y, pz])
-              colors.append(contentsOf: color)
+              colors.append(contentsOf: c)
             }
           }
           // quad: inner0 outer0 inner1 outer1
           indices.append(contentsOf: [first, first + 1, first + 3, first, first + 3, first + 2])
           drawn += 1
         }
+      }
+    }
+    for o in objects where o.item.id != pass?.id {
+      guard let s = o.status else { continue }
+      ring(o.box) { sector in s.full(sector) || s.done ? green : (s.reachable[sector] ? orange : grey) }
+    }
+    if let p = pass {
+      switch p.stage {
+      case .walk:
+        let s = p.status
+        ring(p.current) { sector in
+          guard let s else { return orange }
+          return s.full(sector) || s.done ? green : (s.reachable[sector] ? orange : grey)
+        }
+      case .putBack:
+        ring(p.home) { _ in blue } // where it goes back
+      default:
+        ring(p.current) { _ in orange }
       }
     }
     guard drawn > 0 else { return nil }
@@ -459,6 +547,19 @@ final class ScanHelper: ObservableObject {
   @Published private(set) var startTip = false
   /// objects (bed, chair, ...) that still need photos, by name
   @Published private(set) var openObjectNames: [String] = []
+  /// movable things hidden by other furniture: the finish sheet asks to pull them out, one at a time
+  struct PullOut: Identifiable, Equatable {
+    var id: UUID
+    var name: String
+  }
+  @Published private(set) var pullOuts: [PullOut] = []
+  /// the running "pull it out" pass, for the pass card
+  struct PassInfo: Equatable {
+    var name: String
+    var stage: ObjectCheck.PassStage
+  }
+  @Published private(set) var pass: PassInfo?
+  private var passState: ObjectCheck.Pass?
   var openObjects: Int { openObjectNames.count }
   /// called once when guiding and every hard spot turned green
   var onAllDone: (() -> Void)?
@@ -537,6 +638,9 @@ final class ScanHelper: ObservableObject {
     clusters = []
     objects = []
     openObjectNames = []
+    pullOuts = []
+    pass = nil
+    passState = nil
     floorY = nil
     chip = nil
     moveSlower = false
@@ -570,6 +674,46 @@ final class ScanHelper: ObservableObject {
     guideHadSpots = false
     guidePoint = nil
     guideAngle = nil
+  }
+
+  // MARK: pull it out
+
+  func startPass(_ id: UUID) {
+    stopGuide()
+    worker.startPass(id: id)
+    lastRefresh = 0
+    lastChip = 0
+  }
+
+  /// the pass card's main button: "It's out" → walk, "Done" → put back, "It's back" → done
+  func passNext() {
+    guard let stage = passState?.stage else { return }
+    let next: ObjectCheck.PassStage
+    switch stage {
+    case .pullOut: next = .walk
+    case .walk: next = .putBack
+    default: next = .done
+    }
+    worker.setPassStage(next)
+    lastRefresh = 0
+    lastChip = 0
+  }
+
+  func cancelPass() {
+    worker.setPassStage(.cancelled)
+    lastRefresh = 0
+    lastChip = 0
+  }
+
+  func skipPullOut(_ id: UUID) {
+    worker.skipPullOut(id: id)
+    pullOuts.removeAll { $0.id == id }
+  }
+
+  /// photos taken during a pass are tagged with the object and the stage
+  var photoTag: (object: String, stage: String)? {
+    guard let p = passState else { return nil }
+    return (p.id.uuidString, p.stage.rawValue)
   }
 
   /// RoomPlan's live room (throttled): walls to ignore, the outline for reachability, the floor
@@ -636,14 +780,14 @@ final class ScanHelper: ObservableObject {
         Task { @MainActor in self?.apply(result) }
       }
     }
-    if !clusters.isEmpty || !objects.isEmpty, let floor = floorY, ts - lastObstacles >= (budget.constrained ? 6 : 3) {
+    if !clusters.isEmpty || !objects.isEmpty || passState != nil, let floor = floorY, ts - lastObstacles >= (budget.constrained ? 6 : 3) {
       lastObstacles = ts
       let worker = worker
       let top = floor + HardAreas.obstacleMaxHeight
       engine.occupiedCells(minY: floor + HardAreas.obstacleMinHeight, maxY: top, cell: HardAreas.obstacleCell) { cells in
         worker.setObstacles(cells)
       }
-      if !objects.isEmpty {
+      if !objects.isEmpty || passState != nil {
         engine.occupiedCells(minY: floor + ObjectCheck.orbitObstacleMinHeight, maxY: top, cell: HardAreas.obstacleCell) { cells in
           worker.setTallObstacles(cells)
         }
@@ -684,6 +828,9 @@ final class ScanHelper: ObservableObject {
     let v = PhotoView(transform: t)
     let view = HardAreas.View(position: v.position, forward: v.forward, manual: false)
     if clusters.contains(where: { !$0.status.done && HardAreas.sees(view, $0.center) }) { return true }
+    if let p = passState, p.stage == .walk {
+      return ObjectCheck.sees(p.current, view, maxDistance: ObjectCheck.orbitClose)
+    }
     return objects.contains { o in
       guard let s = o.status, !s.done else { return false }
       return ObjectCheck.sees(o.box, view, maxDistance: ObjectCheck.maxDistance(s.need))
@@ -692,9 +839,14 @@ final class ScanHelper: ObservableObject {
 
   /// A photo from here would add a missing angle (sector / from above / low) to a hard spot
   func addsNewAngle(_ t: simd_float4x4) -> Bool {
-    guard !clusters.isEmpty || !objects.isEmpty else { return false }
+    guard !clusters.isEmpty || !objects.isEmpty || passState != nil else { return false }
     let v = PhotoView(transform: t)
     let view = HardAreas.View(position: v.position, forward: v.forward, manual: false)
+    if let p = passState, p.stage == .walk {
+      // the pass: anything new of the pulled-out object (before its status exists: any close view)
+      guard let s = p.status else { return ObjectCheck.sees(p.current, view, maxDistance: ObjectCheck.orbitClose) }
+      if ObjectCheck.adds(p.current, s, view: view) { return true }
+    }
     let floor = floorY
     if clusters.contains(where: { HardAreas.addsAngle($0, view: view, floorY: floor) }) { return true }
     return objects.contains { o in o.status.map { ObjectCheck.adds(o.box, $0, view: view) } ?? false }
@@ -711,10 +863,18 @@ final class ScanHelper: ObservableObject {
     if hardSpots != clusters.count { hardSpots = clusters.count }
     if doneSpots != done { doneSpots = done }
     let names = objects.compactMap { o -> String? in
-      guard let s = o.status, !s.done else { return nil }
+      guard let s = o.status, !s.done, !(o.pullOut && o.pass == nil) else { return nil }
       return ObjectCheck.name(o.item.category)
     }
     if openObjectNames != names { openObjectNames = names }
+    let pulls = objects.compactMap { o -> PullOut? in
+      guard o.pullOut, o.pass == nil || o.pass?.stage == .cancelled else { return nil }
+      return PullOut(id: o.item.id, name: ObjectCheck.name(o.item.category))
+    }
+    if pullOuts != pulls { pullOuts = pulls }
+    passState = result.pass
+    let info = result.pass.map { PassInfo(name: ObjectCheck.name($0.category), stage: $0.stage) }
+    if pass != info { pass = info }
     if guiding, guideHadSpots, done == clusters.count, names.isEmpty {
       stopGuide()
       onAllDone?()
@@ -803,6 +963,25 @@ final class ScanHelper: ObservableObject {
   private func updateChip(_ t: simd_float4x4) {
     let camera = simd_make_float3(t.columns.3)
     let forward = -simd_normalize(simd_make_float3(t.columns.2))
+    if let p = passState {
+      let name = ObjectCheck.name(p.category)
+      var title: String
+      switch p.stage {
+      case .pullOut: title = ScanHelperText.passPullOut(name)
+      case .putBack: title = ScanHelperText.passPutBack(name)
+      default:
+        title = ScanHelperText.object(name, ScanHelperText.orbitCloser)
+        let here = HardAreas.sector(of: camera, around: p.current.center)
+        if let s = p.status, let step = ObjectCheck.next(s, cameraSector: here) {
+          let flat = simd_cross(forward, SIMD3<Float>(0, 1, 0))
+          let right = simd_length(flat) > 1e-4 ? simd_normalize(flat) : simd_make_float3(t.columns.0)
+          title = ScanHelperText.object(name, ObjectCheck.action(step, box: p.current, need: .orbit, camera: camera, right: right))
+        }
+      }
+      let next = Chip(title: title, detail: "")
+      if chip != next { chip = next }
+      return
+    }
     guard let found = target(t) else {
       if chip != nil { chip = nil }
       return
@@ -822,7 +1001,9 @@ final class ScanHelper: ObservableObject {
     case .object(let o, let s):
       let name = ObjectCheck.name(o.item.category)
       title = ScanHelperText.walkTo(name)
-      if inView, let step = ObjectCheck.next(s, cameraSector: HardAreas.sector(of: camera, around: o.box.center)) {
+      if inView, o.pullOut, o.pass == nil {
+        title = ScanHelperText.pullOutLater(name)
+      } else if inView, let step = ObjectCheck.next(s, cameraSector: HardAreas.sector(of: camera, around: o.box.center)) {
         title = ScanHelperText.object(name, ObjectCheck.action(step, box: o.box, need: s.need, camera: camera, right: right))
       }
     }

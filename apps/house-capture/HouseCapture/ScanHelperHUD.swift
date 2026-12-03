@@ -41,6 +41,32 @@ struct ScanHelperHUD: View {
   }
 }
 
+/// The "pull it out" pass: which of the 3 steps, a button to move on by hand, and Cancel
+struct ObjectPassCard: View {
+  @ObservedObject var helper: ScanHelper
+
+  var body: some View {
+    if let p = helper.pass {
+      HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 2) {
+          Text(p.name).font(.caption2).foregroundStyle(.secondary)
+          Text(ScanHelperText.passStep(p.stage)).font(.subheadline.weight(.semibold))
+        }
+        Spacer(minLength: 6)
+        Button(ScanHelperText.cancel) { helper.cancelPass() }
+          .font(.footnote)
+        Button(ScanHelperText.passButton(p.stage)) { helper.passNext() }
+          .buttonStyle(.borderedProminent)
+          .tint(.orange)
+      }
+      .padding(10)
+      .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+      .overlay(RoundedRectangle(cornerRadius: 12).stroke(.orange, lineWidth: 1.5))
+      .padding(.horizontal)
+    }
+  }
+}
+
 /// "Show me": a pulsing ring on the spot, or a chevron at the screen edge pointing to it
 struct ScanHelperGuide: View {
   @ObservedObject var helper: ScanHelper

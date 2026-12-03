@@ -443,6 +443,10 @@ struct PhotoRecord: Codable {
   var highRes: Bool?
   /// camera state when the photo was taken, for normalizing brightness/color across photos
   var camera: CameraState?
+  /// "pull it out" pass (pass == "object"): the RoomPlan object id, and the stage (pullOut, walk, putBack).
+  /// walk photos show the object away from its home place: use them for its model, not the room.
+  var object: String? = nil
+  var objectStage: String? = nil
 }
 
 /// Exposure + white balance + ARKit's light estimate for one frame
