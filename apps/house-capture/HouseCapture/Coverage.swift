@@ -54,13 +54,18 @@ struct Coverage {
       }
       return Wall(a: a, b: b, segments: segments, lowConfidence: wall.confidence != .high)
     }
-    objects = room.objects.map { obj in
-      let t = obj.transform
-      let c = simd_make_float3(t.columns.3)
-      let x = simd_make_float3(t.columns.0) * obj.dimensions.x / 2
-      let z = simd_make_float3(t.columns.2) * obj.dimensions.z / 2
-      let corners = [c - x - z, c + x - z, c + x + z, c - x + z].map { SIMD2($0.x, $0.z) }
-      return Box(corners: corners, covered: photos.contains { $0.sees(c, surfaceNormal: nil) }, label: "\(obj.category)")
+    objects = room.objects.map { (obj: CapturedRoom.Object) -> Box in
+      let t: simd_float4x4 = obj.transform
+      let c: SIMD3<Float> = simd_make_float3(t.columns.3)
+      let x: SIMD3<Float> = simd_make_float3(t.columns.0) * (obj.dimensions.x / 2)
+      let z: SIMD3<Float> = simd_make_float3(t.columns.2) * (obj.dimensions.z / 2)
+      let p0: SIMD3<Float> = c - x - z
+      let p1: SIMD3<Float> = c + x - z
+      let p2: SIMD3<Float> = c + x + z
+      let p3: SIMD3<Float> = c - x + z
+      let corners: [SIMD2<Float>] = [p0, p1, p2, p3].map { SIMD2<Float>($0.x, $0.z) }
+      let covered: Bool = photos.contains { $0.sees(c, surfaceNormal: nil) }
+      return Box(corners: corners, covered: covered, label: "\(obj.category)")
     }
     gaps = (room.doors + room.openings).map { Gap(a: Self.endpoints($0).0, b: Self.endpoints($0).1, isWindow: false) }
       + room.windows.map { Gap(a: Self.endpoints($0).0, b: Self.endpoints($0).1, isWindow: true) }
