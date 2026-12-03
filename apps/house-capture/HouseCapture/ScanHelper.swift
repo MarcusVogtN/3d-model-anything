@@ -133,6 +133,7 @@ final class HardAreaWorker: @unchecked Sendable {
     var generation: Int
     var clusters: [HardAreas.Cluster]
     var floorY: Float?
+    var objects: [ObjectCheck.Result]
     var overlay: Overlay?
   }
 
@@ -149,9 +150,17 @@ final class HardAreaWorker: @unchecked Sendable {
   private var floorGuess: Float = .infinity
   private var photos: [HardAreas.View] = []
   private var obstacles: Set<HardAreas.Cell> = []
+  /// tall mesh only (ObjectCheck.orbitObstacleMinHeight..): blocks a walk-around
+  private var tallObstacles: Set<HardAreas.Cell> = []
+  private var items: [ObjectCheck.Item] = []
 
   /// most voxels drawn in the AR view
   static let maxDrawnVoxels = 3000
+  /// object rings: distance out from the box edge, width, gap between arcs (rad), pieces per arc
+  static let ringOffset: Float = 0.3
+  static let ringWidth: Float = 0.08
+  static let ringGap: Float = 0.06
+  static let ringSteps = 6
 
   var depthBusy: Bool { lock.withLock { _depthBusy } }
 
@@ -165,11 +174,14 @@ final class HardAreaWorker: @unchecked Sendable {
       self.floorGuess = .infinity
       self.photos = []
       self.obstacles = []
+      self.tallObstacles = []
+      self.items = []
     }
   }
 
-  func setRoom(walls: [HardAreas.Wall], outline: [SIMD2<Float>], floorY: Float?) {
+  func setRoom(walls: [HardAreas.Wall], outline: [SIMD2<Float>], floorY: Float?, items: [ObjectCheck.Item]) {
     queue.async {
+      self.items = items
       self.walls = walls
       self.outline = outline
       self.roomFloor = floorY
@@ -182,6 +194,10 @@ final class HardAreaWorker: @unchecked Sendable {
 
   func setObstacles(_ cells: Set<HardAreas.Cell>) {
     queue.async { self.obstacles = cells }
+  }
+
+  func setTallObstacles(_ cells: Set<HardAreas.Cell>) {
+    queue.async { self.tallObstacles = cells }
   }
 
   /// false (frame dropped) while the previous frame is still being integrated
@@ -210,8 +226,9 @@ final class HardAreaWorker: @unchecked Sendable {
     guard accepted else { return }
     queue.async {
       let (clusters, keys) = self.compute()
-      let overlay = Self.overlay(clusters: clusters, keys: keys)
-      let result = Result(generation: self.generation, clusters: clusters, floorY: self.floorY, overlay: overlay)
+      let objects = self.computeObjects()
+      let overlay = Self.overlay(clusters: clusters, keys: keys, objects: objects, floorY: self.floorY)
+      let result = Result(generation: self.generation, clusters: clusters, floorY: self.floorY, objects: objects, overlay: overlay)
       self.lock.withLock { self._refreshBusy = false }
       done(result)
     }
@@ -237,6 +254,23 @@ final class HardAreaWorker: @unchecked Sendable {
         }
       }
       done(ok)
+    }
+  }
+
+  /// Writes helper/room-N-objects.json (the object check); done(true) when written
+  func exportObjects(room: Int, to url: URL, done: @escaping (Bool) -> Void) {
+    queue.async {
+      let file = ObjectCheck.file(room: room, results: self.computeObjects())
+      let e = JSONEncoder()
+      e.outputFormatting = [.prettyPrinted, .sortedKeys]
+      guard let data = try? e.encode(file) else { return done(false) }
+      do {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: url, options: .atomic)
+        done(true)
+      } catch {
+        done(false)
+      }
     }
   }
 
@@ -291,8 +325,27 @@ final class HardAreaWorker: @unchecked Sendable {
     return (clusters, groups)
   }
 
-  /// translucent cubes: purple = hard, green = cluster done
-  private static func overlay(clusters: [HardAreas.Cluster], keys: [[HardAreas.Key]]) -> Overlay? {
+  private func computeObjects() -> [ObjectCheck.Result] {
+    let floor = floorY
+    var out: [ObjectCheck.Result] = []
+    out.reserveCapacity(items.count)
+    for item in items {
+      let box = ObjectCheck.Box(transform: item.transform, dimensions: item.dimensions)
+      let unsure = ObjectCheck.unsure(box, grid: grid)
+      var r = ObjectCheck.Result(item: item, box: box, unsure: unsure, status: nil)
+      if let need = ObjectCheck.need(item, unsure: unsure) {
+        let cells = need == .orbit ? tallObstacles : obstacles
+        let reachable = ObjectCheck.reachability(box, outline: outline, obstacles: cells)
+        r.status = ObjectCheck.status(box, need: need, views: photos, floorY: floor, reachable: reachable)
+      }
+      out.append(r)
+    }
+    return out
+  }
+
+  /// translucent cubes: purple = hard, green = cluster done; object rings on the floor:
+  /// one arc per side, green = photographed, orange = still needed, grey = can't be reached
+  private static func overlay(clusters: [HardAreas.Cluster], keys: [[HardAreas.Key]], objects: [ObjectCheck.Result], floorY: Float?) -> Overlay? {
     var positions: [Float] = []
     var colors: [Float] = []
     var indices: [UInt32] = []
@@ -325,6 +378,39 @@ final class HardAreaWorker: @unchecked Sendable {
           colors.append(contentsOf: color)
         }
         for f in faces { indices.append(first + f) }
+      }
+    }
+    let orange: [Float] = [1.0, 0.58, 0.1, 1]
+    let grey: [Float] = [0.6, 0.6, 0.6, 0.5]
+    for o in objects {
+      guard let s = o.status else { continue }
+      let y = (floorY ?? o.box.bottom) + 0.02
+      for sector in 0..<ObjectCheck.sectorCount {
+        let color = s.full(sector) || s.done ? green : (s.reachable[sector] ? orange : grey)
+        let mid = HardAreas.sectorDirection(sector)
+        let midAngle: Float = atan2(mid.y, mid.x)
+        let halfArc: Float = Float.pi / Float(ObjectCheck.sectorCount) - ringGap
+        let a0: Float = midAngle - halfArc
+        let a1: Float = midAngle + halfArc
+        for k in 0..<ringSteps {
+          let first = UInt32(positions.count / 3)
+          let span: Float = a1 - a0
+          let step: Float = span / Float(ringSteps)
+          let start: Float = a0 + step * Float(k)
+          for a in [start, start + step] {
+            let d = SIMD2<Float>(cos(a), sin(a))
+            let r: Float = o.box.edgeDistance(d) + ringOffset
+            for w in [r - ringWidth / 2, r + ringWidth / 2] {
+              let px: Float = o.box.center.x + d.x * w
+              let pz: Float = o.box.center.z + d.y * w
+              positions.append(contentsOf: [px, y, pz])
+              colors.append(contentsOf: color)
+            }
+          }
+          // quad: inner0 outer0 inner1 outer1
+          indices.append(contentsOf: [first, first + 1, first + 3, first, first + 3, first + 2])
+          drawn += 1
+        }
       }
     }
     guard drawn > 0 else { return nil }
@@ -370,6 +456,9 @@ final class ScanHelper: ObservableObject {
   @Published private(set) var guidePoint: CGPoint?
   @Published private(set) var guideAngle: Double?
   @Published private(set) var startTip = false
+  /// objects (bed, chair, ...) that still need photos, by name
+  @Published private(set) var openObjectNames: [String] = []
+  var openObjects: Int { openObjectNames.count }
   /// called once when guiding and every hard spot turned green
   var onAllDone: (() -> Void)?
   var openSpots: Int { max(0, hardSpots - doneSpots) }
@@ -404,6 +493,7 @@ final class ScanHelper: ObservableObject {
     return m
   }()
   private var clusters: [HardAreas.Cluster] = []
+  private var objects: [ObjectCheck.Result] = []
   private var floorY: Float?
   private var generation = 0
   private var motion = MotionMeter()
@@ -444,6 +534,8 @@ final class ScanHelper: ObservableObject {
     generation += 1
     worker.reset(generation: generation)
     clusters = []
+    objects = []
+    openObjectNames = []
     floorY = nil
     chip = nil
     moveSlower = false
@@ -468,7 +560,7 @@ final class ScanHelper: ObservableObject {
   /// "Show me": guide to the nearest spot that isn't done, until all are green
   func startGuide() {
     guiding = true
-    guideHadSpots = openSpots > 0
+    guideHadSpots = openSpots > 0 || openObjects > 0
     lastChip = 0
   }
 
@@ -487,7 +579,20 @@ final class ScanHelper: ObservableObject {
     guard let room else { return }
     let walls = room.walls.map { HardAreas.Wall(transform: $0.transform, width: $0.dimensions.x, height: $0.dimensions.y) }
     let (outline, floor, _) = CoverageEngine.bounds(for: room)
-    worker.setRoom(walls: walls, outline: outline, floorY: floor > -9 ? floor : nil)
+    let items = room.objects.map(Self.item)
+    worker.setRoom(walls: walls, outline: outline, floorY: floor > -9 ? floor : nil, items: items)
+  }
+
+  /// RoomPlan object → check item; category + attributes come from its JSON ({"chair":{}}, {"ChairArmType":"missing"})
+  private static func item(_ o: CapturedRoom.Object) -> ObjectCheck.Item {
+    var category = "\(o.category)"
+    var attributes: [String: String] = [:]
+    if let data = try? JSONEncoder().encode(o),
+       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+      if let c = json["category"] as? [String: Any], let key = c.keys.first { category = key }
+      if let a = json["attributes"] as? [String: String] { attributes = a }
+    }
+    return ObjectCheck.Item(id: o.identifier, category: category, attributes: attributes, transform: o.transform, dimensions: o.dimensions)
   }
 
   /// A photo (auto or manual) was saved
@@ -530,11 +635,17 @@ final class ScanHelper: ObservableObject {
         Task { @MainActor in self?.apply(result) }
       }
     }
-    if !clusters.isEmpty, let floor = floorY, ts - lastObstacles >= (budget.constrained ? 6 : 3) {
+    if !clusters.isEmpty || !objects.isEmpty, let floor = floorY, ts - lastObstacles >= (budget.constrained ? 6 : 3) {
       lastObstacles = ts
       let worker = worker
-      engine.occupiedCells(minY: floor + HardAreas.obstacleMinHeight, maxY: floor + HardAreas.obstacleMaxHeight, cell: HardAreas.obstacleCell) { cells in
+      let top = floor + HardAreas.obstacleMaxHeight
+      engine.occupiedCells(minY: floor + HardAreas.obstacleMinHeight, maxY: top, cell: HardAreas.obstacleCell) { cells in
         worker.setObstacles(cells)
+      }
+      if !objects.isEmpty {
+        engine.occupiedCells(minY: floor + ObjectCheck.orbitObstacleMinHeight, maxY: top, cell: HardAreas.obstacleCell) { cells in
+          worker.setTallObstacles(cells)
+        }
       }
     }
     if ts - lastChip >= 0.5 {
@@ -559,20 +670,33 @@ final class ScanHelper: ObservableObject {
     }
   }
 
-  /// The camera looks at a hard spot that isn't done (within HardAreas.viewDistance)
+  /// Writes the room's objects.json (object check); true when written
+  func exportObjects(room: Int, to url: URL) async -> Bool {
+    let worker = worker
+    return await withCheckedContinuation { k in
+      worker.exportObjects(room: room, to: url) { k.resume(returning: $0) }
+    }
+  }
+
+  /// The camera looks at a hard spot or an object that isn't done (within its view distance)
   func viewsOpenSpot(_ t: simd_float4x4) -> Bool {
     let v = PhotoView(transform: t)
     let view = HardAreas.View(position: v.position, forward: v.forward, manual: false)
-    return clusters.contains { !$0.status.done && HardAreas.sees(view, $0.center) }
+    if clusters.contains(where: { !$0.status.done && HardAreas.sees(view, $0.center) }) { return true }
+    return objects.contains { o in
+      guard let s = o.status, !s.done else { return false }
+      return ObjectCheck.sees(o.box, view, maxDistance: ObjectCheck.maxDistance(s.need))
+    }
   }
 
   /// A photo from here would add a missing angle (sector / from above / low) to a hard spot
   func addsNewAngle(_ t: simd_float4x4) -> Bool {
-    guard !clusters.isEmpty else { return false }
+    guard !clusters.isEmpty || !objects.isEmpty else { return false }
     let v = PhotoView(transform: t)
     let view = HardAreas.View(position: v.position, forward: v.forward, manual: false)
     let floor = floorY
-    return clusters.contains { HardAreas.addsAngle($0, view: view, floorY: floor) }
+    if clusters.contains(where: { HardAreas.addsAngle($0, view: view, floorY: floor) }) { return true }
+    return objects.contains { o in o.status.map { ObjectCheck.adds(o.box, $0, view: view) } ?? false }
   }
 
   // MARK: private
@@ -580,11 +704,17 @@ final class ScanHelper: ObservableObject {
   private func apply(_ result: HardAreaWorker.Result) {
     guard result.generation == generation else { return } // from the previous room
     clusters = result.clusters
+    objects = result.objects
     floorY = result.floorY
     let done = clusters.filter { $0.status.done }.count
     if hardSpots != clusters.count { hardSpots = clusters.count }
     if doneSpots != done { doneSpots = done }
-    if guiding, guideHadSpots, done == clusters.count {
+    let names = objects.compactMap { o -> String? in
+      guard let s = o.status, !s.done else { return nil }
+      return ObjectCheck.name(o.item.category)
+    }
+    if openObjectNames != names { openObjectNames = names }
+    if guiding, guideHadSpots, done == clusters.count, names.isEmpty {
       stopGuide()
       onAllDone?()
     }
@@ -626,19 +756,44 @@ final class ScanHelper: ObservableObject {
     if bright != glare { glare = bright }
   }
 
-  /// the spot to talk about: while guiding, the nearest open one anywhere; otherwise one in view
-  private func target(_ t: simd_float4x4) -> (cluster: HardAreas.Cluster, inView: Bool)? {
+  /// What the hint talks about: a hard spot or an object (bed, chair, ...)
+  private enum Target {
+    case spot(HardAreas.Cluster)
+    case object(ObjectCheck.Result, ObjectCheck.Status)
+
+    var center: SIMD3<Float> {
+      switch self {
+      case .spot(let c): return c.center
+      case .object(let o, _): return o.box.center
+      }
+    }
+  }
+
+  /// the nearest open spot or object: while guiding anywhere; otherwise one in view
+  private func target(_ t: simd_float4x4) -> (target: Target, inView: Bool)? {
     let camera = simd_make_float3(t.columns.3)
     let forward = -simd_normalize(simd_make_float3(t.columns.2))
-    var best: (cluster: HardAreas.Cluster, inView: Bool)?
+    var best: (target: Target, inView: Bool)?
     var bestDistance = Float.infinity
+    let limit = cos(Self.chipHalfAngle)
     for c in clusters where !c.status.done {
       let to = c.center - camera
       let d = simd_length(to)
       guard d > 0.05, d < bestDistance else { continue }
-      let inView = d < HardAreas.chipDistance && simd_dot(to / d, forward) >= cos(Self.chipHalfAngle)
+      let inView = d < HardAreas.chipDistance && simd_dot(to / d, forward) >= limit
       guard inView || guiding else { continue }
-      best = (c, inView)
+      best = (.spot(c), inView)
+      bestDistance = d
+    }
+    for o in objects {
+      guard let s = o.status, !s.done else { continue }
+      let d = simd_distance(o.box.closest(camera), camera)
+      let to = o.box.center - camera
+      let n = simd_length(to)
+      guard n > 0.05, d < bestDistance else { continue }
+      let inView = d < ObjectCheck.chipDistance && simd_dot(to / n, forward) >= limit
+      guard inView || guiding else { continue }
+      best = (.object(o, s), inView)
       bestDistance = d
     }
     return best
@@ -651,29 +806,40 @@ final class ScanHelper: ObservableObject {
       if chip != nil { chip = nil }
       return
     }
-    let c = found.cluster, inView = found.inView
-    var action = ScanHelperText.walkToSpot
-    if inView, let step = HardAreas.next(c.status, cameraSector: HardAreas.sector(of: camera, around: c.center)) {
-      // right of the view, level (independent of how the phone is held)
-      let flat = simd_cross(forward, SIMD3<Float>(0, 1, 0))
-      let right = simd_length(flat) > 1e-4 ? simd_normalize(flat) : simd_make_float3(t.columns.0)
-      action = HardAreas.action(step, cluster: c, camera: camera, right: right)
+    // right of the view, level (independent of how the phone is held)
+    let flat = simd_cross(forward, SIMD3<Float>(0, 1, 0))
+    let right = simd_length(flat) > 1e-4 ? simd_normalize(flat) : simd_make_float3(t.columns.0)
+    let inView = found.inView
+    var title: String
+    switch found.target {
+    case .spot(let c):
+      var action = ScanHelperText.walkToSpot
+      if inView, let step = HardAreas.next(c.status, cameraSector: HardAreas.sector(of: camera, around: c.center)) {
+        action = HardAreas.action(step, cluster: c, camera: camera, right: right)
+      }
+      title = ScanHelperText.hardSpot(action)
+    case .object(let o, let s):
+      let name = ObjectCheck.name(o.item.category)
+      title = ScanHelperText.walkTo(name)
+      if inView, let step = ObjectCheck.next(s, cameraSector: HardAreas.sector(of: camera, around: o.box.center)) {
+        title = ScanHelperText.object(name, ObjectCheck.action(step, box: o.box, need: s.need, camera: camera, right: right))
+      }
     }
-    // no counts: the spot turning from purple to green is the progress signal
-    let next = Chip(title: ScanHelperText.hardSpot(action), detail: "")
+    // no counts: purple → green spots and the ring's arcs are the progress signal
+    let next = Chip(title: title, detail: "")
     if chip != next { chip = next }
   }
 
   /// Guide marker: pulse on the spot when it's on screen, else a chevron at the screen edge
   private func updateGuideMarker(_ t: simd_float4x4) {
-    guard let view, let c = target(t)?.cluster else {
+    guard let view, let found = target(t)?.target else {
       if guidePoint != nil { guidePoint = nil }
       if guideAngle != nil { guideAngle = nil }
       return
     }
     let camera = simd_make_float3(t.columns.3)
     let forward = -simd_normalize(simd_make_float3(t.columns.2))
-    var p = c.center
+    var p = found.center
     let ahead = simd_dot(p - camera, forward)
     let behind = ahead <= 0.05
     if behind { p -= forward * (2 * ahead - 0.5) } // mirror in front, same side

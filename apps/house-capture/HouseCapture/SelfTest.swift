@@ -110,6 +110,71 @@ final class SelfTest {
     expect(meter.tooFast, "1 m/s triggers move slower")
   }
 
+  /// Object check: which objects need a walk-around, reachability, and the done rule (pure logic)
+  private func objectCheckLogic() {
+    typealias OC = ObjectCheck
+    func placed(_ v: SIMD3<Float>) -> simd_float4x4 {
+      var m = matrix_identity_float4x4
+      m.columns.3 = SIMD4<Float>(v, 1)
+      return m
+    }
+    func item(_ category: String, _ dims: SIMD3<Float>, _ attributes: [String: String] = [:]) -> OC.Item {
+      let center = SIMD3<Float>(0, dims.y / 2, 0)
+      return OC.Item(id: UUID(), category: category, attributes: attributes, transform: placed(center), dimensions: dims)
+    }
+    func look(from p: SIMD3<Float>, at c: SIMD3<Float>) -> HardAreas.View {
+      HardAreas.View(position: p, forward: simd_normalize(c - p), manual: false)
+    }
+    let bed = item("bed", SIMD3(1.6, 0.5, 2.0))
+    expect(OC.need(bed, unsure: nil) == .orbit, "a bed needs a walk-around")
+    let dining = item("chair", SIMD3(0.5, 0.9, 0.5), ["ChairArmType": "missing", "ChairType": "dining"])
+    expect(OC.need(dining, unsure: 0.05) == .sides, "a plain dining chair needs sides only")
+    let office = item("chair", SIMD3(0.6, 1.1, 0.6), ["ChairArmType": "missing", "ChairType": "unidentified"])
+    expect(OC.need(office, unsure: 0.09) == .orbit, "an office chair needs a walk-around")
+    expect(OC.need(office, unsure: 0.35) == .sides, "a 'chair' the LiDAR is unsure of (exercise bike frame) needs sides")
+    expect(OC.need(item("storage", SIMD3(0.2, 0.2, 0.2)), unsure: nil) == nil, "small things get no ask")
+
+    let box = OC.Box(transform: bed.transform, dimensions: bed.dimensions)
+    expect(abs(box.edgeDistance(SIMD2(1, 0)) - 0.8) < 1e-4, "edge distance along x is the half width")
+    let free = OC.reachability(box, outline: [], obstacles: [])
+    expect(free.allSatisfy { $0 }, "an open floor reaches every side")
+    var own = Set<HardAreas.Cell>()
+    for x in -7...6 { for z in -9...8 { own.insert(HardAreas.Cell(Int32(x), Int32(z))) } }
+    expect(OC.reachability(box, outline: [], obstacles: own).allSatisfy { $0 }, "the object's own mesh never blocks")
+    var wall = Set<HardAreas.Cell>()
+    for x in 10...25 { for z in -15...15 { wall.insert(HardAreas.Cell(Int32(x), Int32(z))) } }
+    let reach = OC.reachability(box, outline: [], obstacles: wall)
+    expect(!reach[0] && !reach[7] && reach[4], "furniture on the +x side blocks sectors 0 and 7 only there")
+
+    var views: [HardAreas.View] = []
+    var s = OC.status(box, need: .orbit, views: views, floorY: 0, reachable: reach)
+    expect(!s.done && s.missing.count == reach.filter { $0 }.count && s.needAbove, "no photos: every reachable side + above is missing")
+    let fromSide4 = look(from: { let p = OC.standPoint(box, sector: 4, gap: 0.5); return SIMD3(p.x, 1, p.y) }(), at: box.center)
+    expect(OC.adds(box, s, view: fromSide4), "a photo from a missing side adds")
+    expect(OC.next(s, cameraSector: 4) == .sector(4), "the next step starts where you stand")
+    for i in 0..<OC.sectorCount where reach[i] {
+      let p = OC.standPoint(box, sector: i, gap: 0.5)
+      views.append(look(from: SIMD3(p.x, 1, p.y), at: box.center))
+    }
+    s = OC.status(box, need: .orbit, views: views, floorY: 0, reachable: reach)
+    expect(!s.done && s.have == 0, "one photo per side is not enough for a walk-around")
+    views += views
+    s = OC.status(box, need: .orbit, views: views, floorY: 0, reachable: reach)
+    expect(!s.done && s.have == s.needed && OC.next(s, cameraSector: 0) == .above, "two photos per side, then from above")
+    views.append(look(from: SIMD3(0.3, 1.6, 0), at: box.center))
+    s = OC.status(box, need: .orbit, views: views, floorY: 0, reachable: reach)
+    expect(s.done && !OC.adds(box, s, view: fromSide4), "sides + above is done, and asks for no more")
+    let far = look(from: SIMD3(0, 1, 3.5), at: box.center)
+    expect(!OC.sees(box, far, maxDistance: OC.orbitClose), "a walk-around photo must be within 1.5 m")
+
+    let cabinet = item("storage", SIMD3(1.0, 2.0, 0.6))
+    expect(OC.need(cabinet, unsure: 0.08) == .sides, "a cabinet needs sides")
+    let cbox = OC.Box(transform: cabinet.transform, dimensions: cabinet.dimensions)
+    let one = look(from: SIMD3(0, 1.2, 1.8), at: cbox.center)
+    let cs = OC.status(cbox, need: .sides, views: [one], floorY: 0, reachable: free)
+    expect(!cs.done && cs.have == 1 && cs.needed == 3, "sides: one of three")
+  }
+
   private func roomExperience() throws {
     expect(!CaptureQuality(percent: 99, walls: 0, photos: 0).ready, "finish signal requires measured room and photos")
     expect(CaptureQuality(percent: 88, walls: 4, photos: 20).ready, "finish signal accepts sufficient coverage")
@@ -153,6 +218,7 @@ final class SelfTest {
       try await coveragePerformance()
       trackingRecovery()
       scanHelperLogic()
+      objectCheckLogic()
       try roomExperience()
       try captureDiagnostics()
       try await previewNormals()

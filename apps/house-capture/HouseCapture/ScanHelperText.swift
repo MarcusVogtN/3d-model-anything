@@ -21,7 +21,32 @@ enum ScanHelperText {
   static let walkToSpot = "Walk to the purple spot"
   static func hardSpot(_ action: String) -> String { "Purple spot: " + action }
 
+  // objects (bed, sofa, chair, ...): rings on the floor
+  static let orbitCloser = "Come within 1 m and walk slowly around it"
+  static let orbitKeepGoing = "Good: keep walking slowly around it"
+  static func object(_ name: String, _ action: String) -> String { name + ": " + action }
+  static func walkTo(_ name: String) -> String { "Walk to the " + name.lowercased() + " with the orange ring" }
+  static let nameBed = "Bed"
+  static let nameSofa = "Sofa"
+  static let nameChair = "Chair"
+  static let nameTable = "Table"
+  static let nameStorage = "Cabinet"
+  static let nameTV = "TV"
+  static let nameFridge = "Fridge"
+  static let nameThing = "Object"
+  static func list(_ names: [String]) -> String {
+    names.count <= 1 ? (names.first ?? "") : names.dropLast().joined(separator: ", ") + " and " + names.last!
+  }
+
   // finishing
+  static func almostDone(spots: Int, objects: [String]) -> String {
+    if !objects.isEmpty {
+      return spots == 0 ? "Almost done: film around the " + list(objects).lowercased()
+        : "Almost done: " + list(objects).lowercased() + " and \(spots) spot\(spots == 1 ? "" : "s") need more photos"
+    }
+    return almostDone(spots: spots)
+  }
+  static let objectsDetail = "Follow the orange ring and walk slowly around it (about 40 s each). The app takes the photos itself. The ring turns green when it's done."
   static func almostDone(spots: Int) -> String {
     spots == 0 ? "Almost done: some areas need more photos"
       : spots == 1 ? "Almost done: 1 spot needs a closer look"
@@ -32,4 +57,5 @@ enum ScanHelperText {
   static let finishAnyway = "Finish anyway"
   static let allDone = "All done"
   static let legendHardSpot = "hard spot"
+  static let legendObject = "walk around"
 }

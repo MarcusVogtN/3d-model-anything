@@ -281,6 +281,8 @@ struct Manifest: Codable {
   var diagnostics: Diagnostics?
   /// scan helper output per room ("helper/room-N-hard_areas.json"); optional, readers may ignore it
   var hardAreas: [String]? = nil
+  /// object check per room ("helper/room-N-objects.json"): which objects needed a walk-around; optional
+  var objectChecks: [String]? = nil
 }
 
 /// What the capture session actually did, for debugging bundles after the fact

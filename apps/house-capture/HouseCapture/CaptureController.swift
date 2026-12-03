@@ -125,6 +125,7 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
   private(set) lazy var scanHelper = ScanHelper()
   /// room index → helper/room-N-hard_areas.json
   private var hardAreaFiles: [Int: String] = [:]
+  private var objectFiles: [Int: String] = [:]
   private(set) lazy var scanView: ScanView = {
     let scan = ScanView(session: arSession, engine: engine)
     scanHelper.attach(to: scan.view)
@@ -831,6 +832,12 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
     } else {
       diagnostics.log("hard areas not saved for room \(index)", since: startedAt)
     }
+    let objectFile = "helper/room-\(index)-objects.json"
+    if await scanHelper.exportObjects(room: index, to: bundle.file(objectFile)) {
+      objectFiles[index] = objectFile
+    } else {
+      diagnostics.log("object check not saved for room \(index)", since: startedAt)
+    }
     rooms.append(record)
     pendingRoomIDs[index] = selectedRoomID
     do {
@@ -870,6 +877,7 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
     bundle.deleteRoom(index: last.index)
     try? FileManager.default.removeItem(at: bundle.file("mesh/room-\(last.index).ply"))
     if let hard = hardAreaFiles.removeValue(forKey: last.index) { try? FileManager.default.removeItem(at: bundle.file(hard)) }
+    if let objectFile = objectFiles.removeValue(forKey: last.index) { try? FileManager.default.removeItem(at: bundle.file(objectFile)) }
     for photo in photos where photo.room == last.index {
       try? FileManager.default.removeItem(at: bundle.file(photo.file))
     }
@@ -1070,7 +1078,8 @@ final class CaptureController: NSObject, ObservableObject, RoomCaptureSessionDel
       depthFrames: depthRecorder.records.isEmpty ? nil : "depth/frames.json",
       depthFrameCount: depthRecorder.records.count,
       diagnostics: diagnostics,
-      hardAreas: hardAreaFiles.isEmpty ? nil : hardAreaFiles.keys.sorted().compactMap { hardAreaFiles[$0] }
+      hardAreas: hardAreaFiles.isEmpty ? nil : hardAreaFiles.keys.sorted().compactMap { hardAreaFiles[$0] },
+      objectChecks: objectFiles.isEmpty ? nil : objectFiles.keys.sorted().compactMap { objectFiles[$0] }
     ))
   }
 

@@ -10,6 +10,7 @@ struct CaptureScreen: View {
   @State private var confirmClose = false
   @State private var almostDone = false
   @State private var almostDoneSpots = 0
+  @State private var almostDoneObjects: [String] = []
   @FocusState private var nameFocused: Bool
   @Environment(\.scenePhase) private var scenePhase
   static let roomSuggestions = ["Living room", "Kitchen", "Dining room", "Office", "Bedroom", "Primary bedroom", "Bathroom", "Hallway", "Basement", "Playroom", "Laundry", "Garage"]
@@ -378,8 +379,9 @@ struct CaptureScreen: View {
   private func finishTapped() {
     let helper = controller.scanHelper
     let gaps = controller.stats.percent < ScanHelper.finishGapPercent
-    if !helper.guiding, helper.openSpots > 0 || gaps {
+    if !helper.guiding, helper.openSpots > 0 || helper.openObjects > 0 || gaps {
       almostDoneSpots = helper.openSpots
+      almostDoneObjects = helper.openObjectNames
       almostDone = true
     } else {
       controller.finishRoom()
@@ -388,8 +390,8 @@ struct CaptureScreen: View {
 
   private var almostDoneSheet: some View {
     VStack(spacing: 14) {
-      Text(ScanHelperText.almostDone(spots: almostDoneSpots)).font(.title3.weight(.semibold)).multilineTextAlignment(.center)
-      Text(ScanHelperText.almostDoneDetail).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+      Text(ScanHelperText.almostDone(spots: almostDoneSpots, objects: almostDoneObjects)).font(.title3.weight(.semibold)).multilineTextAlignment(.center)
+      Text(almostDoneObjects.isEmpty ? ScanHelperText.almostDoneDetail : ScanHelperText.objectsDetail).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
       Button {
         almostDone = false
         controller.scanHelper.startGuide()
@@ -405,7 +407,7 @@ struct CaptureScreen: View {
       .font(.footnote)
     }
     .padding()
-    .presentationDetents([.height(280)])
+    .presentationDetents([.height(310)])
   }
 
   private func tip(_ text: String) -> some View {
@@ -631,7 +633,7 @@ struct CoverageRing: View {
 private struct Legend: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 2) {
-      ForEach([(Color.red, "needs photos"), (.green, "captured"), (ScanHelperHUD.purple, ScanHelperText.legendHardSpot)], id: \.1) { color, label in
+      ForEach([(Color.red, "needs photos"), (.green, "captured"), (ScanHelperHUD.purple, ScanHelperText.legendHardSpot), (.orange, ScanHelperText.legendObject)], id: \.1) { color, label in
         HStack(spacing: 4) {
           Circle().fill(color).frame(width: 7, height: 7)
           Text(label).font(.system(size: 9))
