@@ -2,6 +2,11 @@ name: Build iOS app (unsigned IPA)
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'macOS runner label (macos-latest is arm64; macos-15-intel when arm64 has no capacity)'
+        required: false
+        default: 'macos-latest'
   push:
     paths:
       - 'apps/house-capture/**'
@@ -9,7 +14,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
