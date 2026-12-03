@@ -24,6 +24,7 @@ enum ScanHelperText {
   // objects (bed, sofa, chair, ...): rings on the floor
   static let orbitCloser = "Come within 1 m and walk slowly around it"
   static let orbitKeepGoing = "Good: keep walking slowly around it"
+  static let detailCloseUp = "Go within 80 cm of it and hold still for a detail photo"
   static func object(_ name: String, _ action: String) -> String { name + ": " + action }
   static func walkTo(_ name: String) -> String { "Walk to the " + name.lowercased() + " with the orange ring" }
   static let nameBed = "Bed"
@@ -46,7 +47,7 @@ enum ScanHelperText {
     }
     return almostDone(spots: spots)
   }
-  static let objectsDetail = "Follow the orange ring and walk slowly around it (about 40 s each). The app takes the photos itself. The ring turns green when it's done."
+  static let objectsDetail = "Follow the orange ring and walk slowly around it (about 40 s each), then go close for a few detail photos. The app takes the photos itself. The ring turns green when it's done."
   static func almostDone(spots: Int) -> String {
     spots == 0 ? "Almost done: some areas need more photos"
       : spots == 1 ? "Almost done: 1 spot needs a closer look"

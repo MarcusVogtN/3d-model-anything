@@ -41,6 +41,10 @@ enum ObjectCheck {
   /// LiDAR unsure about more than this share of the samples in the box = thin bars / shiny frame
   static let unsureFrame: Float = 0.2
   static let minBoxSamples: Int32 = 200
+  /// detail photo: camera this close to the object's surface (m) ...
+  static let closeupDistance: Float = 0.8
+  /// ... from this many different sides (fewer when fewer can be reached)
+  static let closeupSides = 2
   /// the HUD talks about objects closer than this (m)
   static let chipDistance: Float = 3
 
@@ -149,6 +153,13 @@ enum ObjectCheck {
     return nil
   }
 
+  /// Difficult objects need detail close-ups: walk-around things, and frames of bars the LiDAR is unsure of
+  static func needsDetail(_ need: Need, unsure: Float?) -> Bool {
+    if need == .orbit { return true }
+    if let unsure { return unsure > unsureFrame }
+    return false
+  }
+
   /// Share of unsure depth samples in the voxels whose centre is inside the box (nil: too few samples)
   static func unsure(_ box: Box, grid: HardAreas.Grid) -> Float? {
     var lo = SIMD3<Float>(repeating: .infinity)
@@ -220,6 +231,7 @@ enum ObjectCheck {
   enum Step: Equatable {
     case sector(Int)
     case above
+    case closeup
   }
 
   struct Status: Equatable {
@@ -229,6 +241,10 @@ enum ObjectCheck {
     var reachable = [Bool](repeating: true, count: ObjectCheck.sectorCount)
     var above = 0
     var needAbove = false
+    /// sides with a detail close-up, and how many are needed (0: not a difficult object)
+    var closeSides = [Bool](repeating: false, count: ObjectCheck.sectorCount)
+    var needCloseups = 0
+    var closeups: Int { closeSides.filter { $0 }.count }
     var have = 0
     var needed = 1
     /// sectors still to fill, in sector order
@@ -245,10 +261,15 @@ enum ObjectCheck {
     need == .orbit ? orbitClose : sideMaxDistance
   }
 
-  static func status(_ box: Box, need: Need, views: [HardAreas.View], floorY: Float?, reachable: [Bool]) -> Status {
+  static func status(_ box: Box, need: Need, views: [HardAreas.View], floorY: Float?, reachable: [Bool], detail: Bool = false) -> Status {
     var s = Status(need: need)
     s.reachable = reachable
     let limit = maxDistance(need)
+    if detail {
+      for v in views where sees(box, v, maxDistance: closeupDistance) {
+        s.closeSides[HardAreas.sector(of: v.position, around: box.center)] = true
+      }
+    }
     for v in views where sees(box, v, maxDistance: limit) {
       s.counts[HardAreas.sector(of: v.position, around: box.center)] += 1
       if isAbove(box, v) { s.above += 1 }
@@ -273,7 +294,8 @@ enum ObjectCheck {
     if s.missing.isEmpty, s.have < s.needed { // nothing reachable is known: ask for any side
       s.missing = (0..<sectorCount).filter { !s.full($0) }
     }
-    s.done = s.have >= s.needed && (s.above > 0 || !s.needAbove)
+    if detail { s.needCloseups = Swift.min(closeupSides, Swift.max(1, nReach)) }
+    s.done = s.have >= s.needed && (s.above > 0 || !s.needAbove) && s.closeups >= s.needCloseups
     return s
   }
 
@@ -282,6 +304,7 @@ enum ObjectCheck {
     guard !s.done, sees(box, v, maxDistance: maxDistance(s.need)) else { return false }
     let sector = HardAreas.sector(of: v.position, around: box.center)
     if s.missing.contains(sector) { return true }
+    if s.closeups < s.needCloseups, !s.closeSides[sector], sees(box, v, maxDistance: closeupDistance) { return true }
     return s.needAbove && s.above == 0 && isAbove(box, v)
   }
 
@@ -295,6 +318,7 @@ enum ObjectCheck {
     }
     if let best { return .sector(best.0) }
     if s.needAbove && s.above == 0 { return .above }
+    if s.closeups < s.needCloseups { return .closeup }
     return nil
   }
 
@@ -303,6 +327,8 @@ enum ObjectCheck {
     switch step {
     case .above:
       return ScanHelperText.fromAbove
+    case .closeup:
+      return ScanHelperText.detailCloseUp
     case .sector(let i):
       let here = HardAreas.sector(of: camera, around: box.center)
       let raw = abs(i - here) % sectorCount
@@ -349,6 +375,8 @@ enum ObjectCheck {
       var reachable: [Bool]
       var above: Int
       var needAbove: Bool
+      var closeups: Int
+      var needCloseups: Int
       var done: Bool
     }
     var version = 1
@@ -371,7 +399,8 @@ enum ObjectCheck {
         need: r.status?.need.rawValue, center: mm(r.box.center), dimensions: mm(r.item.dimensions),
         unsure: r.unsure.map { ($0 * 1000).rounded() / 1000 },
         sectors: r.status?.counts ?? [], reachable: r.status?.reachable ?? [],
-        above: r.status?.above ?? 0, needAbove: r.status?.needAbove ?? false, done: r.status?.done ?? true)
+        above: r.status?.above ?? 0, needAbove: r.status?.needAbove ?? false,
+        closeups: r.status?.closeups ?? 0, needCloseups: r.status?.needCloseups ?? 0, done: r.status?.done ?? true)
     }
     return File(room: room, objects: list)
   }

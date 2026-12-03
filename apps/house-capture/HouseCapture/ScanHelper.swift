@@ -336,7 +336,8 @@ final class HardAreaWorker: @unchecked Sendable {
       if let need = ObjectCheck.need(item, unsure: unsure) {
         let cells = need == .orbit ? tallObstacles : obstacles
         let reachable = ObjectCheck.reachability(box, outline: outline, obstacles: cells)
-        r.status = ObjectCheck.status(box, need: need, views: photos, floorY: floor, reachable: reachable)
+        let detail = ObjectCheck.needsDetail(need, unsure: unsure)
+        r.status = ObjectCheck.status(box, need: need, views: photos, floorY: floor, reachable: reachable, detail: detail)
       }
       out.append(r)
     }

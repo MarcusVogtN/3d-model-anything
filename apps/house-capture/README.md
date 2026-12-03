@@ -70,6 +70,9 @@ Documents/Houses/<house>/
     helper/room-N-hard_areas.json  per room: { version: 1, room, voxelSize: 0.1, clusters: [{ center, min, max,
                               voxels, angles: { sectors[8], reachable[8], above, low, closeup }, done }],
                               warnings: { slowSeconds, darkSeconds, glareSeconds } }; listed in manifest.hardAreas
+    helper/room-N-objects.json  object check per room: { version: 1, room, objects: [{ id, category, attributes,
+                              need: "orbit"|"sides"|null, center, dimensions, unsure, sectors[8] (photo counts),
+                              reachable[8], above, needAbove, closeups, needCloseups, done }] }; listed in manifest.objectChecks
 ```
 
 **Coordinates**: each session is in its own ARKit world: meters, +Y up (gravity), right-handed

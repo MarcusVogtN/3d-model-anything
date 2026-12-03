@@ -132,6 +132,7 @@ final class SelfTest {
     let office = item("chair", SIMD3(0.6, 1.1, 0.6), ["ChairArmType": "missing", "ChairType": "unidentified"])
     expect(OC.need(office, unsure: 0.09) == .orbit, "an office chair needs a walk-around")
     expect(OC.need(office, unsure: 0.35) == .sides, "a 'chair' the LiDAR is unsure of (exercise bike frame) needs sides")
+    expect(OC.needsDetail(.sides, unsure: 0.35) && !OC.needsDetail(.sides, unsure: 0.08), "bar frames need detail close-ups, plain cabinets don't")
     expect(OC.need(item("storage", SIMD3(0.2, 0.2, 0.2)), unsure: nil) == nil, "small things get no ask")
 
     let box = OC.Box(transform: bed.transform, dimensions: bed.dimensions)
@@ -153,7 +154,7 @@ final class SelfTest {
     expect(OC.adds(box, s, view: fromSide4), "a photo from a missing side adds")
     expect(OC.next(s, cameraSector: 4) == .sector(4), "the next step starts where you stand")
     for i in 0..<OC.sectorCount where reach[i] {
-      let p = OC.standPoint(box, sector: i, gap: 0.5)
+      let p = OC.standPoint(box, sector: i, gap: 0.9) // within 1.5 m, but not a close-up
       views.append(look(from: SIMD3(p.x, 1, p.y), at: box.center))
     }
     s = OC.status(box, need: .orbit, views: views, floorY: 0, reachable: reach)
@@ -164,6 +165,13 @@ final class SelfTest {
     views.append(look(from: SIMD3(0.3, 1.6, 0), at: box.center))
     s = OC.status(box, need: .orbit, views: views, floorY: 0, reachable: reach)
     expect(s.done && !OC.adds(box, s, view: fromSide4), "sides + above is done, and asks for no more")
+    var d = OC.status(box, need: .orbit, views: views, floorY: 0, reachable: reach, detail: true)
+    expect(!d.done && d.needCloseups == 2 && OC.next(d, cameraSector: 4) == .closeup, "difficult objects then need detail close-ups")
+    let closeA = look(from: SIMD3(-1.4, 0.8, 0), at: box.center)   // 0.6 m from the -x side
+    let closeB = look(from: SIMD3(0, 0.8, -1.5), at: box.center)   // 0.5 m from the -z side
+    expect(OC.adds(box, d, view: closeA), "a close-up from a new side adds")
+    d = OC.status(box, need: .orbit, views: views + [closeA, closeB], floorY: 0, reachable: reach, detail: true)
+    expect(d.done && d.closeups >= 2, "close-ups from two sides finish a difficult object")
     let far = look(from: SIMD3(0, 1, 3.5), at: box.center)
     expect(!OC.sees(box, far, maxDistance: OC.orbitClose), "a walk-around photo must be within 1.5 m")
 
