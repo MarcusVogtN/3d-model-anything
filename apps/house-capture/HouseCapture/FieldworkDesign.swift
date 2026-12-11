@@ -9,6 +9,26 @@ enum Lang {
 
 func tr(_ en: String, _ da: String) -> String { Lang.danish ? da : en }
 
+/// "11 Dec 2026 at 22:35", in Danish when the app speaks Danish
+func friendlyDate(_ date: Date) -> String {
+  let formatter = DateFormatter()
+  formatter.locale = Lang.danish ? Locale(identifier: "da_DK") : Locale.current
+  formatter.dateStyle = .medium
+  formatter.timeStyle = .short
+  return formatter.string(from: date)
+}
+
+/// Whether this device can scan (needs LiDAR)
+enum ScanDevice {
+  static var canScan: Bool {
+    #if DEBUG
+    // the simulator's screenshot mode shows the screens the way a phone with LiDAR does
+    if DemoGallery.screen != nil { return true }
+    #endif
+    return CaptureController.isSupported
+  }
+}
+
 /// The app's look: warm paper, white cards, one deep green for actions,
 /// mint for "done" and amber for "look here".
 enum Fieldwork {

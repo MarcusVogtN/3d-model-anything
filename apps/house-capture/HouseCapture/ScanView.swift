@@ -311,7 +311,7 @@ enum ScanLook {
     float2 dgCell = fract(dgUV / 0.04) - 0.5;
     float dgSoft = clamp(dgDist * 0.055, 0.03, 0.3);
     float dgDot = 1.0 - smoothstep(\(r) - dgSoft, \(r) + dgSoft, length(dgCell));
-    float dgFar = smoothstep(2.6, 4.2, dgDist);
+    float dgFar = smoothstep(3.4, 5.2, dgDist);
     dgDot = mix(dgDot, 3.1416 * \(r) * \(r), dgFar);
     float dgA = 0.10 + 0.72 * dgDot;
     _output.color = float4(\(color) * dgA, dgA);

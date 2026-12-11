@@ -621,7 +621,9 @@ struct PreviewScreen: View {
       GlassIconButton(icon: "xmark") { dismiss() }
       VStack(alignment: .leading, spacing: 1) {
         Text(model.source.title).font(.headline).lineLimit(1)
-        Text(filterSubtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        if !filterSubtitle.isEmpty {
+          Text(filterSubtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        }
       }
       .padding(.horizontal, 16)
       .frame(height: 44)
@@ -796,7 +798,7 @@ struct PreviewScreen: View {
 
   private var modeChoices: [PreviewModeChoice] {
     var out: [PreviewModeChoice] = [
-      PreviewModeChoice(id: 0, icon: "view.3d", title: tr("3D", "3D")),
+      PreviewModeChoice(id: 0, icon: "cube", title: tr("3D", "3D")),
       PreviewModeChoice(id: 1, icon: "map", title: tr("Floor plan", "Plantegning")),
     ]
     if !model.photos.isEmpty { out.append(PreviewModeChoice(id: 2, icon: "photo.on.rectangle", title: tr("Photos", "Billeder"))) }

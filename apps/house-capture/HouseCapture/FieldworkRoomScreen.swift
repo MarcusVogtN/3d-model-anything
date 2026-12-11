@@ -27,7 +27,7 @@ struct FieldworkRoomScreen: View {
           VStack(alignment: .leading, spacing: 4) {
             Text(room.name).font(.largeTitle.weight(.bold))
             if let active = room.active {
-              Text(tr("Scanned ", "Scannet ") + active.capturedAt.formatted(date: .abbreviated, time: .shortened))
+              Text(tr("Scanned ", "Scannet ") + friendlyDate(active.capturedAt))
                 .font(.subheadline).foregroundStyle(Fieldwork.secondary)
             }
           }
@@ -47,7 +47,7 @@ struct FieldworkRoomScreen: View {
               }.buttonStyle(FieldworkButtonStyle()).disabled(busy)
               Button { onCapture(house.id, nil, nil, room.id) } label: {
                 Label(tr("Scan again", "Scan igen"), systemImage: "arrow.clockwise")
-              }.buttonStyle(FieldworkButtonStyle(filled: false)).disabled(!CaptureController.isSupported || busy)
+              }.buttonStyle(FieldworkButtonStyle(filled: false)).disabled(!ScanDevice.canScan || busy)
             }
             .padding(.top, 4)
           } else {
@@ -58,7 +58,7 @@ struct FieldworkRoomScreen: View {
             .frame(maxWidth: .infinity).padding(.vertical, 40).fieldworkCard()
             Button { onCapture(house.id, nil, nil, room.id) } label: {
               Label(tr("Scan this room", "Scan dette rum"), systemImage: "viewfinder")
-            }.buttonStyle(FieldworkButtonStyle()).disabled(!CaptureController.isSupported)
+            }.buttonStyle(FieldworkButtonStyle()).disabled(!ScanDevice.canScan)
           }
         }.padding(.horizontal, 20).padding(.top, 4).padding(.bottom, 32)
       } else { ProgressView().padding(40) }
@@ -132,6 +132,7 @@ struct FieldworkRoomScreen: View {
   private func source(_ house: HouseProject, _ room: HouseProject.Room, _ session: HouseProject.Session, _ ref: HouseProject.RoomRef) -> PreviewSource {
     var source = PreviewSource.session(house, session)
     source.title = room.name
+    source.subtitle = ""
     source.rooms = source.rooms.filter { $0.index == ref.index }
     return source
   }
@@ -139,7 +140,7 @@ struct FieldworkRoomScreen: View {
     VStack(alignment: .leading, spacing: 18) {
       ForEach(Array(room.history.reversed().enumerated()), id: \.offset) { _, ref in
         VStack(alignment: .leading, spacing: 10) {
-          Text(ref.capturedAt.formatted(date: .abbreviated, time: .shortened)).font(.subheadline.weight(.semibold))
+          Text(friendlyDate(ref.capturedAt)).font(.subheadline.weight(.semibold))
           if ref == room.active { Label(tr("In use", "I brug"), systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(Fieldwork.green) }
           ViewThatFits(in: .horizontal) {
             HStack { versionActions(house, room, ref) }

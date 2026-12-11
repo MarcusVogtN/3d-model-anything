@@ -109,7 +109,7 @@ struct AppHelpScreen: View {
         }
         HowToScanSteps()
         NavigationLink { AppInfoScreen() } label: {
-          Text(tr("Privacy, support & settings", "Privatliv, support og indstillinger"))
+          Text(tr("Settings, privacy & support", "Indstillinger, privatliv og support"))
         }
         .buttonStyle(FieldworkButtonStyle(filled: false))
         .padding(.top, 6)
@@ -161,6 +161,6 @@ struct AppInfoScreen: View {
       }
     }
     .scrollContentBackground(.hidden).background(Fieldwork.paper)
-    .navigationTitle(tr("Privacy & support", "Privatliv og support")).navigationBarTitleDisplayMode(.inline)
+    .navigationTitle(tr("Settings & support", "Indstillinger og support")).navigationBarTitleDisplayMode(.inline)
   }
 }

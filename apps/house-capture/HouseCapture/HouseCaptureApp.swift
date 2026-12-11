@@ -99,7 +99,7 @@ struct HomeView: View {
               }
             }
           }
-          if !canScan {
+          if !ScanDevice.canScan {
             Text(tr("Scanning needs an iPhone Pro or iPad Pro (with LiDAR). On this device you can look at and send scans.",
                     "Scanning kræver en iPhone Pro eller iPad Pro (med LiDAR). På denne enhed kan du se og sende scanninger."))
               .font(.footnote)
@@ -153,7 +153,7 @@ struct HomeView: View {
           Label(tr("Scan a room", "Scan et rum"), systemImage: "viewfinder")
         }
         .buttonStyle(FieldworkButtonStyle())
-        .disabled(!canScan || working)
+        .disabled(!ScanDevice.canScan || working)
         .padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 10)
         .background(Fieldwork.paper)
       }
@@ -186,14 +186,6 @@ struct HomeView: View {
     .preferredColorScheme(.light)
     .toolbarBackground(Fieldwork.paper, for: .navigationBar)
     .toolbarBackground(.visible, for: .navigationBar)
-  }
-
-  /// In the simulator's screenshot mode the screens look the way they do on a phone with LiDAR
-  private var canScan: Bool {
-    #if DEBUG
-    if DemoGallery.screen != nil { return true }
-    #endif
-    return CaptureController.isSupported
   }
 
   private func folder(_ house: HouseProject, _ room: HouseProject.Room) -> URL? {

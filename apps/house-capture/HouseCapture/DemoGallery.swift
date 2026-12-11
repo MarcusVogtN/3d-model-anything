@@ -110,10 +110,12 @@ enum DemoRoomModel {
     out += box(SIMD3<Float>(-2.15, 0, 0.1), SIMD3<Float>(0.42, 0.75, 1.3), SIMD3<Float>(0.90, 0.88, 0.84), tag: "sideboard")
     out += box(SIMD3<Float>(1.25, 0, -1.7), SIMD3<Float>(0.5, 0.5, 0.5), walnut, tag: "stool")
     // a window and a picture on the back wall
-    out.append(DemoSurface(origin: SIMD3<Float>(0.85, 0.95, -1.79), u: SIMD3<Float>(1.05, 0, 0), v: SIMD3<Float>(0, 1.2, 0),
-                           color: SIMD3<Float>(0.80, 0.90, 1.0), tag: "window", scan: false))
-    out.append(DemoSurface(origin: SIMD3<Float>(-1.2, 1.3, -1.79), u: SIMD3<Float>(0.75, 0, 0), v: SIMD3<Float>(0, 0.55, 0),
-                           color: SIMD3<Float>(0.78, 0.56, 0.44), tag: "picture", scan: false))
+    out.append(DemoSurface(origin: SIMD3<Float>(-2.19, 0.95, -0.55), u: SIMD3<Float>(0, 0, -0.95), v: SIMD3<Float>(0, 1.15, 0),
+                           color: SIMD3<Float>(0.82, 0.91, 1.0), tag: "window", scan: false))
+    out.append(DemoSurface(origin: SIMD3<Float>(-0.95, 1.35, -1.79), u: SIMD3<Float>(0.6, 0, 0), v: SIMD3<Float>(0, 0.42, 0),
+                           color: SIMD3<Float>(0.80, 0.66, 0.52), tag: "picture", scan: false))
+    out.append(DemoSurface(origin: SIMD3<Float>(-0.2, 1.25, -1.79), u: SIMD3<Float>(0.34, 0, 0), v: SIMD3<Float>(0, 0.46, 0),
+                           color: SIMD3<Float>(0.42, 0.52, 0.50), tag: "picture", scan: false))
     return out
   }
 
@@ -149,7 +151,7 @@ enum DemoRoomModel {
 
 /// Writes a made-up home (three rooms with coloured meshes) into the simulator's Documents
 enum DemoFixtures {
-  static let houseName = "My home"
+  static var houseName: String { tr("My home", "Mit hjem") }
 
   static func clear() {
     let fm = FileManager.default
@@ -167,7 +169,7 @@ enum DemoFixtures {
       let id = "demo"
       let bundle: ScanBundle = try ScanBundle.create(in: house, id: id)
       house.beginSession(id: id, zone: zone.id, alignment: HouseProject.Alignment(method: "first"))
-      let names: [String] = ["Living room", "Bedroom", "Kitchen"]
+      let names: [String] = [tr("Living room", "Stue"), tr("Bedroom", "Soveværelse"), tr("Kitchen", "Køkken")]
       let coverage: [Float] = [0.92, 0.88, 0.54]
       let photos: [Int] = [64, 47, 21]
       let objects: [Int] = [6, 5, 4]
@@ -265,7 +267,8 @@ private struct DemoViewer: View {
 
   init(house: HouseProject, session: HouseProject.Session, plan: Bool) {
     var source = PreviewSource.session(house, session)
-    source.title = "Living room"
+    source.title = tr("Living room", "Stue")
+    source.subtitle = ""
     source.rooms = source.rooms.filter { $0.index == 0 }
     _model = StateObject(wrappedValue: PreviewModel(source: source))
     self.plan = plan
@@ -315,7 +318,7 @@ struct DemoScan: View {
       DemoRoomView(progress: Float(percent) / 100, simple: screen == "scan-simple", target: screen == "scan-target")
         .ignoresSafeArea()
       VStack(spacing: 10) {
-        CaptureTopBar(roomName: scanning ? "Living room" : nil, percent: percent, onClose: {}, onHelp: {})
+        CaptureTopBar(roomName: scanning ? tr("Living room", "Stue") : nil, percent: percent, onClose: {}, onHelp: {})
         if screen == "scan-done" { CaptureNotice(text: ScanHelperText.allDone) }
         Spacer(minLength: 0)
         bottom
@@ -422,13 +425,13 @@ private struct DemoRoomView: UIViewRepresentable {
 
 /// The demo living room as the "camera picture", with the real scan materials (ScanLook) laid over it
 enum DemoRoomScene {
-  static let eye = SIMD3<Float>(0.95, 1.45, 1.05)
+  static let eye = SIMD3<Float>(1.5, 1.5, 1.5)
 
   static func make(progress: Float, simple: Bool, target: Bool) -> (scene: SCNScene, camera: SCNNode) {
     let scene = SCNScene()
     scene.background.contents = UIColor.black
     let materials: [SCNMaterial] = ScanLook.materials(simple: simple)
-    let start: SIMD3<Float> = simd_normalize(SIMD3<Float>(-2.1, 0.5, -0.4) - eye)
+    let start: SIMD3<Float> = simd_normalize(SIMD3<Float>(-2.2, 0.6, -1.0) - eye)
     var points: [[SIMD3<Float>]] = [[], [], []]
     var normals: [[SIMD3<Float>]] = [[], [], []]
 
@@ -443,8 +446,8 @@ enum DemoRoomScene {
       scene.rootNode.addChildNode(baseNode)
       guard s.scan else { continue }
 
-      let nu: Int = max(1, Int((simd_length(s.u) / 0.2).rounded()))
-      let nv: Int = max(1, Int((simd_length(s.v) / 0.2).rounded()))
+      let nu: Int = max(1, Int((simd_length(s.u) / 0.08).rounded()))
+      let nv: Int = max(1, Int((simd_length(s.v) / 0.08).rounded()))
       let du: SIMD3<Float> = s.u / Float(nu)
       let dv: SIMD3<Float> = s.v / Float(nv)
       let lift: SIMD3<Float> = n * 0.004
@@ -470,7 +473,7 @@ enum DemoRoomScene {
 
     if target {
       // the yellow mark on the piece of furniture that needs one more side
-      let ring = SCNTube(innerRadius: 0.2, outerRadius: 0.235, height: 0.004)
+      let ring = SCNTube(innerRadius: 0.26, outerRadius: 0.3, height: 0.004)
       let amber = SCNMaterial()
       amber.diffuse.contents = Fieldwork.uiAmber
       amber.lightingModel = .constant
@@ -481,7 +484,7 @@ enum DemoRoomScene {
       flat.renderingOrder = 100
       let holder = SCNNode()
       holder.addChildNode(flat)
-      holder.simdPosition = SIMD3<Float>(-0.6, 0.62, -1.1)
+      holder.simdPosition = SIMD3<Float>(-0.6, 0.6, -1.15)
       holder.constraints = [SCNBillboardConstraint()]
       scene.rootNode.addChildNode(holder)
     }
@@ -501,11 +504,11 @@ enum DemoRoomScene {
 
     let camera = SCNNode()
     camera.camera = SCNCamera()
-    camera.camera?.fieldOfView = 64
+    camera.camera?.fieldOfView = 70
     camera.camera?.zNear = 0.05
     camera.camera?.zFar = 30
     camera.simdPosition = eye
-    camera.simdLook(at: SIMD3<Float>(-0.85, 0.7, -1.3))
+    camera.simdLook(at: SIMD3<Float>(-0.75, 0.5, -1.0))
     scene.rootNode.addChildNode(camera)
     return (scene, camera)
   }
@@ -515,8 +518,8 @@ enum DemoRoomScene {
     let dir: SIMD3<Float> = simd_normalize(p - eye)
     let cosine: Float = max(-1, min(1, simd_dot(dir, start)))
     let angle: Float = acos(cosine) / Float.pi
-    let waveA: Float = sin(p.x * 2.1 + 1.3)
-    let waveB: Float = cos(p.z * 1.7 + p.y * 2.3)
+    let waveA: Float = sin(p.x * 3.1 + p.y * 1.9 + 1.3)
+    let waveB: Float = cos(p.z * 2.7 + p.y * 2.3)
     let wave: Float = 0.5 + 0.5 * waveA * waveB
     let d: Float = angle * 2.4 + wave * 0.22
     let edge: Float = progress * 1.3
