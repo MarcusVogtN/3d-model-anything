@@ -3,8 +3,8 @@ import ImageIO
 import RoomPlan
 import SceneKit
 
-/// The scanning view: camera feed with ARKit's LiDAR mesh drawn over it, each
-/// surface tinted by how well the photos cover it, plus RoomPlan's live walls,
+/// The scanning view: camera feed with ARKit's LiDAR mesh drawn over it as dots, each
+/// surface coloured by how well the photos cover it, plus RoomPlan's live walls,
 /// doors and windows as outlines. Renders whatever configuration the session runs.
 @MainActor
 final class ScanView: NSObject, ARSCNViewDelegate {
@@ -18,26 +18,9 @@ final class ScanView: NSObject, ARSCNViewDelegate {
   private let outline = SCNNode()
   private var lastOutline: CFTimeInterval = 0
 
-  /// Red facets need photos; green facets have good photo coverage.
-  /// Keep the camera visible through the fill and trace the actual LiDAR triangles on top.
-  private let materials: [SCNMaterial] = [
-    (0xFF3939, 0.28), (0xF94B4B, 0.23), (0xE82B2B, 0.25),
-    (0xFF3939, 0.28), (0xF94B4B, 0.23), (0xE82B2B, 0.25),
-    (0x39ED75, 0.24), (0x51F589, 0.22), (0x26D966, 0.23),
-    (0xFFFFFF, 0.0), (0xFFFFFF, 0.0), (0xFFFFFF, 0.0),
-  ].map { hex, alpha in
-    let m = SCNMaterial()
-    m.lightingModel = .constant
-    m.diffuse.contents = UIColor(red: CGFloat((hex >> 16) & 255) / 255,
-                                green: CGFloat((hex >> 8) & 255) / 255,
-                                blue: CGFloat(hex & 255) / 255, alpha: 1)
-    m.transparency = alpha
-    m.blendMode = .alpha
-    m.isDoubleSided = false
-    m.writesToDepthBuffer = true
-    m.readsFromDepthBuffer = true
-    return m
-  }
+  /// Indexed by coverage band * 3 + shade (see ScanLook): white dots still need photos,
+  /// green dots are almost there, a green glaze is done. The camera stays visible through it.
+  private let materials: [SCNMaterial] = ScanLook.materials(simple: UserDefaults.standard.bool(forKey: ScanLook.simpleKey))
   private let triangleLine: SCNMaterial = {
     let m = SCNMaterial()
     m.lightingModel = .constant
@@ -61,7 +44,8 @@ final class ScanView: NSObject, ARSCNViewDelegate {
   private let openingLine: SCNMaterial = {
     let m = SCNMaterial()
     m.lightingModel = .constant
-    m.diffuse.contents = UIColor.cyan
+    m.diffuse.contents = UIColor(red: 0.78, green: 0.92, blue: 1, alpha: 1)
+    m.transparency = 0.9
     m.readsFromDepthBuffer = false
     return m
   }()
@@ -252,33 +236,18 @@ final class ScanView: NSObject, ARSCNViewDelegate {
         usesFloatComponents: true, componentsPerVector: 3, bytesPerComponent: 4, dataOffset: 0, dataStride: stride)
       var elements: [SCNGeometryElement] = []
       var mats: [SCNMaterial] = []
-      var lineIndices = Data()
-      var triangleCount = 0
       for (band, data) in m.bands.enumerated() where m.bandCounts[band] > 0 && materials[band].transparency > 0 {
         elements.append(SCNGeometryElement(data: data, primitiveType: .triangles, primitiveCount: m.bandCounts[band], bytesPerIndex: 4))
         mats.append(materials[band])
-        lineIndices.append(data)
-        triangleCount += m.bandCounts[band]
       }
       guard !elements.isEmpty else {
         node.geometry = nil
-        node.childNode(withName: "scan-triangles", recursively: false)?.removeFromParentNode()
         continue
       }
       let geometry = SCNGeometry(sources: [vertices, normals], elements: elements)
       geometry.materials = mats
       let isNew = node.geometry == nil
       node.geometry = geometry
-      let edges = node.childNode(withName: "scan-triangles", recursively: false) ?? SCNNode()
-      edges.name = "scan-triangles"
-      let lines = SCNGeometry(sources: [vertices], elements: [
-        SCNGeometryElement(data: lineIndices, primitiveType: .triangles,
-                           primitiveCount: triangleCount, bytesPerIndex: 4)
-      ])
-      lines.materials = [triangleLine]
-      edges.geometry = lines
-      edges.renderingOrder = 1
-      if edges.parent == nil { node.addChildNode(edges) }
       if isNew && !UIAccessibility.isReduceMotionEnabled {
         node.opacity = 0.15
         let reveal = SCNAction.fadeIn(duration: 0.65)
@@ -286,6 +255,69 @@ final class ScanView: NSObject, ARSCNViewDelegate {
         node.runAction(reveal, forKey: "scan-reveal")
       }
     }
+  }
+}
+
+/// How the live scan mesh looks. No red and no wireframe: a calm grid of dots that sits on
+/// the real surfaces. White dots = point the camera here, green dots = almost, green glaze = done.
+enum ScanLook {
+  /// Advanced setting: plain see-through colours instead of dots (if the dots ever draw wrong)
+  static let simpleKey = "simpleScanColours"
+
+  /// 12 materials, indexed by coverage band * 3 + shade.
+  /// Bands: 0 needs photos, 1 almost, 2 done, 3 outside the room (not drawn).
+  static func materials(simple: Bool) -> [SCNMaterial] {
+    let mint = UIColor(red: 0.30, green: 1.0, blue: 0.66, alpha: 1)
+    let paleMint = UIColor(red: 0.72, green: 1.0, blue: 0.86, alpha: 1)
+    let todo: SCNMaterial = simple ? plain(UIColor.white, 0.22) : dotted(red: 1.0, green: 1.0, blue: 1.0, radius: 0.21)
+    let almost: SCNMaterial = simple ? plain(paleMint, 0.24) : dotted(red: 0.44, green: 1.0, blue: 0.73, radius: 0.25)
+    let hidden: SCNMaterial = plain(UIColor.white, 0)
+    return [
+      todo, todo, todo,
+      almost, almost, almost,
+      plain(mint, 0.18), plain(mint, 0.15), plain(mint, 0.165),
+      hidden, hidden, hidden,
+    ]
+  }
+
+  static func plain(_ color: UIColor, _ alpha: CGFloat) -> SCNMaterial {
+    let m = SCNMaterial()
+    m.lightingModel = .constant
+    m.diffuse.contents = color
+    m.transparency = alpha
+    m.blendMode = .alpha
+    m.isDoubleSided = false
+    m.writesToDepthBuffer = true
+    m.readsFromDepthBuffer = true
+    return m
+  }
+
+  /// Dots every 4 cm that stay put on the surface (world position, flat projection along the
+  /// surface's main direction). Far away they melt into an even veil, so nothing shimmers.
+  static func dotted(red: Double, green: Double, blue: Double, radius: Double) -> SCNMaterial {
+    let m = plain(UIColor.white, 0.99)
+    let color: String = "float3(\(red), \(green), \(blue))"
+    let r: String = "\(radius)"
+    let shader: String = """
+    #pragma transparent
+    #pragma body
+    float4 dgWorld = scn_frame.inverseViewTransform * float4(_surface.position, 1.0);
+    float3 dgP = dgWorld.xyz;
+    float3 dgN = abs(cross(dfdx(dgP), dfdy(dgP)));
+    float2 dgUV = dgP.xz;
+    if (dgN.x > dgN.y && dgN.x > dgN.z) { dgUV = dgP.zy; }
+    else if (dgN.z > dgN.y) { dgUV = dgP.xy; }
+    float dgDist = length(_surface.position);
+    float2 dgCell = fract(dgUV / 0.04) - 0.5;
+    float dgSoft = clamp(dgDist * 0.055, 0.03, 0.3);
+    float dgDot = 1.0 - smoothstep(\(r) - dgSoft, \(r) + dgSoft, length(dgCell));
+    float dgFar = smoothstep(2.6, 4.2, dgDist);
+    dgDot = mix(dgDot, 3.1416 * \(r) * \(r), dgFar);
+    float dgA = 0.10 + 0.72 * dgDot;
+    _output.color = float4(\(color) * dgA, dgA);
+    """
+    m.shaderModifiers = [.fragment: shader]
+    return m
   }
 }
 

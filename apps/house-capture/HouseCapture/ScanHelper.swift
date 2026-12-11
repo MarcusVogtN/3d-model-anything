@@ -435,8 +435,8 @@ final class HardAreaWorker: @unchecked Sendable {
       0, 4, 7, 0, 7, 3, // -x
       1, 2, 6, 1, 6, 5, // +x
     ]
-    let purple: [Float] = [0.72, 0.33, 0.95, 1]
-    let green: [Float] = [0.22, 0.9, 0.45, 1]
+    let purple: [Float] = [1.0, 0.69, 0.13, 1] // "look here" is amber now
+    let green: [Float] = [0.24, 0.86, 0.59, 1]
     var drawn = 0
     for (n, group) in keys.enumerated() where n < clusters.count {
       let color = clusters[n].status.done ? green : purple
@@ -453,9 +453,9 @@ final class HardAreaWorker: @unchecked Sendable {
         for f in faces { indices.append(first + f) }
       }
     }
-    let orange: [Float] = [1.0, 0.58, 0.1, 1]
+    let orange: [Float] = [1.0, 0.69, 0.13, 1]
     let grey: [Float] = [0.6, 0.6, 0.6, 0.5]
-    let blue: [Float] = [0.25, 0.6, 1.0, 1]
+    let blue: [Float] = [1.0, 1.0, 1.0, 1] // the "put it back here" ring is white
     func ring(_ box: ObjectCheck.Box, _ color: (Int) -> [Float]) {
       let y: Float = (floorY ?? box.bottom) + 0.02
       for sector in 0..<ObjectCheck.sectorCount {
@@ -586,8 +586,8 @@ final class ScanHelper: ObservableObject {
   private let material: SCNMaterial = {
     let m = SCNMaterial()
     m.lightingModel = .constant
-    m.diffuse.contents = UIColor.white // vertex colours carry purple / green
-    m.transparency = 0.45
+    m.diffuse.contents = UIColor.white // vertex colours carry amber / green
+    m.transparency = 0.6
     m.blendMode = .alpha
     m.isDoubleSided = true
     m.readsFromDepthBuffer = true

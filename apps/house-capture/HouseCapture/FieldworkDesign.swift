@@ -2,41 +2,137 @@ import SwiftUI
 import SceneKit
 import simd
 
-/// Fieldwork: paper, ink, ruled sections and one purposeful accent.
-enum Fieldwork {
-  static let paper = Color(red: 0.965, green: 0.951, blue: 0.922)
-  static let ink = Color(red: 0.12, green: 0.13, blue: 0.12)
-  static let secondary = Color(red: 0.39, green: 0.39, blue: 0.36)
-  static let orange = Color(red: 0.76, green: 0.28, blue: 0.12)
-  static let rule = Color(red: 0.81, green: 0.79, blue: 0.75)
-  static let uiPaper = UIColor(red: 0.965, green: 0.951, blue: 0.922, alpha: 1)
+/// UI text in two languages: Danish when the phone is set to Danish, otherwise English.
+enum Lang {
+  static let danish: Bool = (Locale.preferredLanguages.first ?? "en").lowercased().hasPrefix("da")
 }
 
+func tr(_ en: String, _ da: String) -> String { Lang.danish ? da : en }
+
+/// The app's look: warm paper, white cards, one deep green for actions,
+/// mint for "done" and amber for "look here".
+enum Fieldwork {
+  static let paper = Color(red: 0.957, green: 0.945, blue: 0.918)
+  static let card = Color.white
+  static let ink = Color(red: 0.118, green: 0.110, blue: 0.098)
+  static let secondary = Color(red: 0.478, green: 0.451, blue: 0.416)
+  static let green = Color(red: 0.184, green: 0.365, blue: 0.314)
+  static let mint = Color(red: 0.239, green: 0.863, blue: 0.592)
+  static let amber = Color(red: 1.0, green: 0.690, blue: 0.125)
+  static let danger = Color(red: 0.776, green: 0.243, blue: 0.196)
+  /// the accent of the older screens (it used to be orange)
+  static let orange = Fieldwork.green
+  static let rule = Color(red: 0.886, green: 0.867, blue: 0.827)
+  /// dark glass over the camera
+  static let glass = Color(red: 0.07, green: 0.075, blue: 0.07).opacity(0.74)
+  static let uiPaper = UIColor(red: 0.957, green: 0.945, blue: 0.918, alpha: 1)
+  static let uiMint = UIColor(red: 0.239, green: 0.863, blue: 0.592, alpha: 1)
+  static let uiAmber = UIColor(red: 1.0, green: 0.690, blue: 0.125, alpha: 1)
+  static let uiDark = UIColor(red: 0.075, green: 0.08, blue: 0.075, alpha: 1)
+}
+
+/// Big pill button: filled deep green (the one main action) or white (the second choice)
 struct FieldworkButtonStyle: ButtonStyle {
   var filled = true
   @Environment(\.isEnabled) private var enabled
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
       .font(.body.weight(.semibold))
-      .frame(maxWidth: .infinity, minHeight: 52)
-      .padding(.horizontal, 12)
-      .foregroundStyle(filled ? Color.white : Fieldwork.orange)
-      .background(filled ? Fieldwork.orange : .clear, in: RoundedRectangle(cornerRadius: 12))
-      .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Fieldwork.orange, lineWidth: filled ? 0 : 1))
-      .opacity(enabled ? (configuration.isPressed ? 0.7 : 1) : 0.4)
+      .frame(maxWidth: .infinity, minHeight: 56)
+      .padding(.horizontal, 16)
+      .foregroundStyle(filled ? Color.white : Fieldwork.ink)
+      .background(filled ? Fieldwork.green : Fieldwork.card, in: Capsule())
+      .overlay(Capsule().strokeBorder(Fieldwork.rule, lineWidth: filled ? 0 : 1))
+      .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.4)
+  }
+}
+
+/// Pill button over the camera: dark glass, or mint when the room is ready
+struct CaptureButtonStyle: ButtonStyle {
+  var ready = false
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .font(.body.weight(.semibold))
+      .frame(maxWidth: .infinity, minHeight: 56)
+      .padding(.horizontal, 16)
+      .foregroundStyle(ready ? Fieldwork.ink : Color.white)
+      .background(ready ? Fieldwork.mint : Fieldwork.glass, in: Capsule())
+      .overlay(Capsule().strokeBorder(Color.white.opacity(ready ? 0 : 0.16), lineWidth: 1))
+      .opacity(configuration.isPressed ? 0.75 : 1)
+  }
+}
+
+/// Round dark-glass icon over the camera
+struct GlassIcon: View {
+  let systemName: String
+  var size: CGFloat = 44
+  var body: some View {
+    Image(systemName: systemName)
+      .font(.system(size: size * 0.38, weight: .semibold))
+      .foregroundStyle(Color.white)
+      .frame(width: size, height: size)
+      .background(Fieldwork.glass, in: Circle())
+      .overlay(Circle().strokeBorder(Color.white.opacity(0.16), lineWidth: 1))
+      .contentShape(Circle())
+  }
+}
+
+extension View {
+  /// white rounded card with a soft shadow
+  func fieldworkCard(radius: CGFloat = 22) -> some View {
+    self
+      .background(Fieldwork.card, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+      .shadow(color: Color.black.opacity(0.06), radius: 14, x: 0, y: 6)
+  }
+}
+
+/// Wraps its children onto as many rows as they need (room-name chips)
+struct FlowLayout: Layout {
+  var spacing: CGFloat = 8
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    let width: CGFloat = proposal.width ?? 320
+    let placed = arrange(width: width, subviews: subviews)
+    return CGSize(width: width, height: placed.height)
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    let placed = arrange(width: bounds.width, subviews: subviews)
+    for (i, subview) in subviews.enumerated() where i < placed.points.count {
+      let p: CGPoint = placed.points[i]
+      subview.place(at: CGPoint(x: bounds.minX + p.x, y: bounds.minY + p.y), anchor: .topLeading, proposal: .unspecified)
+    }
+  }
+
+  private func arrange(width: CGFloat, subviews: Subviews) -> (points: [CGPoint], height: CGFloat) {
+    var points: [CGPoint] = []
+    var x: CGFloat = 0
+    var y: CGFloat = 0
+    var rowHeight: CGFloat = 0
+    for subview in subviews {
+      let size: CGSize = subview.sizeThatFits(.unspecified)
+      if x > 0, x + size.width > width {
+        x = 0
+        y += rowHeight + spacing
+        rowHeight = 0
+      }
+      points.append(CGPoint(x: x, y: y))
+      x += size.width + spacing
+      rowHeight = max(rowHeight, size.height)
+    }
+    return (points, y + rowHeight)
   }
 }
 
 struct FieldworkEyebrow: View {
   let text: String
   var body: some View {
-    Text(text.uppercased()).font(.system(.caption, design: .monospaced)).tracking(2)
-      .foregroundStyle(Fieldwork.secondary)
+    Text(text).font(.footnote.weight(.semibold)).foregroundStyle(Fieldwork.secondary)
   }
 }
 
 struct FieldworkRule: View {
-  var body: some View { Rectangle().fill(Fieldwork.rule).frame(height: 0.5).accessibilityHidden(true) }
+  var body: some View { Rectangle().fill(Fieldwork.rule).frame(height: 1).accessibilityHidden(true) }
 }
 
 struct FieldworkCorners: Shape {
@@ -53,15 +149,17 @@ struct FieldworkCorners: Shape {
 struct FieldworkThumbnail: View {
   let folder: URL?
   let index: Int
+  /// fill the frame (room cards) instead of fitting inside it
+  var fill = false
   @State private var image: UIImage?
   @State private var loaded = false
   var body: some View {
     ZStack {
-      if let image { Image(uiImage: image).resizable().scaledToFit() }
+      if let image { Image(uiImage: image).resizable().aspectRatio(contentMode: fill ? .fill : .fit) }
       else if loaded {
         VStack(spacing: 8) {
           Image(systemName: "cube.transparent").font(.largeTitle.weight(.ultraLight))
-          Text("No preview yet").font(.caption)
+          if !fill { Text(tr("No preview yet", "Ingen forhåndsvisning endnu")).font(.caption) }
         }.foregroundStyle(Fieldwork.secondary)
       } else { ProgressView().tint(Fieldwork.orange) }
     }
@@ -93,6 +191,7 @@ actor FieldworkThumbnails {
     if let image = cache.object(forKey: key) { return image }
     let image: UIImage? = autoreleasepool {
       let scene = SCNScene()
+      scene.background.contents = UIColor(red: 0.925, green: 0.906, blue: 0.867, alpha: 1)
       let content = SCNNode()
       scene.rootNode.addChildNode(content)
       var lo = SIMD3<Float>(repeating: -1), hi = SIMD3<Float>(repeating: 1)

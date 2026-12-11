@@ -2,7 +2,8 @@ import ARKit
 import RoomPlan
 import SwiftUI
 
-/// Full-screen capture: one pass per room. Camera + coverage mesh + RoomPlan's live walls.
+/// Full-screen capture: one pass per room. The camera with the dot mesh over it, one
+/// instruction at a time, and one big button.
 struct CaptureScreen: View {
   @ObservedObject var controller: CaptureController
   let onClose: () -> Void
@@ -12,9 +13,20 @@ struct CaptureScreen: View {
   @State private var almostDoneSpots = 0
   @State private var almostDoneObjects: [String] = []
   @State private var pullOutAsk: ScanHelper.PullOut?
+  /// after a room is saved: the person chose to scan one more room
+  @State private var nextRoom = false
+  @State private var helping = false
+  @State private var pausedForHelp = false
   @FocusState private var nameFocused: Bool
   @Environment(\.scenePhase) private var scenePhase
-  static let roomSuggestions = ["Living room", "Kitchen", "Dining room", "Office", "Bedroom", "Primary bedroom", "Bathroom", "Hallway", "Basement", "Playroom", "Laundry", "Garage"]
+
+  static var roomSuggestions: [String] {
+    [
+      tr("Living room", "Stue"), tr("Bedroom", "Soveværelse"), tr("Kitchen", "Køkken"), tr("Bathroom", "Badeværelse"),
+      tr("Hallway", "Entré"), tr("Office", "Kontor"), tr("Kids' room", "Børneværelse"), tr("Dining room", "Spisestue"),
+      tr("Basement", "Kælder"),
+    ]
+  }
 
   private var scanning: Bool { controller.phase == .scanning }
 
@@ -25,69 +37,46 @@ struct CaptureScreen: View {
         ScanHelperGuide(helper: controller.scanHelper)
       }
 
-      VStack {
+      VStack(spacing: 10) {
         topBar
         if let notice = controller.notice {
-          Label(notice, systemImage: "checkmark.circle.fill")
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(.white)
-            .padding(10)
-            .background(.green.opacity(0.85), in: RoundedRectangle(cornerRadius: 10))
-            .padding(.horizontal)
-            .transition(.opacity)
+          CaptureNotice(text: notice).transition(.opacity)
         }
-        Spacer()
+        Spacer(minLength: 0)
         if scanning, let issue = controller.trackingIssue {
-          VStack(alignment: .leading, spacing: 6) {
-            Label("Recovering your position", systemImage: "viewfinder.trianglebadge.exclamationmark")
-              .font(.headline)
-            Text(issue.message).font(.subheadline)
-            Text("Recording is paused. Saved photos are safe; capture resumes when your position is stable.").font(.caption)
-            if let url = controller.recoveryPhoto, let image = UIImage(contentsOfFile: url.path) {
-              Image(uiImage: image).resizable().scaledToFit().frame(height: 100)
-              Text("Return to this view and pan slowly.").font(.caption)
-            }
-            Button("Save what I have", action: controller.finishRoom)
-          }
-          .padding(12)
-          .frame(maxWidth: 500, alignment: .leading)
-          .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-          .padding(.horizontal)
-          .accessibilityElement(children: .combine)
+          TrackingIssueCard(message: issue.message, photo: controller.recoveryPhoto, onSave: controller.finishRoom)
+            .padding(.horizontal, 12)
         }
         if let warning = controller.lastWarning {
-          Text(warning)
-            .font(.footnote)
-            .padding(10)
-            .background(.orange.opacity(0.9), in: RoundedRectangle(cornerRadius: 10))
-            .padding(.horizontal)
+          CaptureWarning(text: warning).padding(.horizontal, 12)
         }
         bottomPanel
       }
-      .padding(.bottom, 8)
       .animation(.easeInOut(duration: 0.3), value: controller.notice)
     }
-    .confirmationDialog("Leave this session?", isPresented: $confirmClose, titleVisibility: .visible) {
+    .confirmationDialog(tr("Leave this scan?", "Forlad scanningen?"), isPresented: $confirmClose, titleVisibility: .visible) {
       if !controller.rooms.isEmpty && controller.phase == .betweenRooms {
-        Button("Save \(controller.rooms.count) room\(controller.rooms.count == 1 ? "" : "s") and finish") {
+        Button(saveAndCloseTitle) {
           Task { await controller.finishSession() }
         }
       }
-      Button(controller.rooms.isEmpty ? "Discard session" : "Discard session and its \(controller.rooms.count) room\(controller.rooms.count == 1 ? "" : "s")", role: .destructive) {
+      Button(discardTitle, role: .destructive) {
         controller.abandon()
         onClose()
       }
-      Button("Keep scanning", role: .cancel) {}
+      Button(tr("Keep scanning", "Fortsæt scanningen"), role: .cancel) {}
     }
     .sheet(isPresented: $almostDone) { almostDoneSheet }
     .sheet(item: $pullOutAsk) { pullOutSheet($0) }
     .sheet(isPresented: $reviewing) {
       if let source = controller.reviewSource {
-        NavigationStack { ScanReview(source: source).toolbar { Button("Done") { reviewing = false } } }
+        NavigationStack { ScanReview(source: source).toolbar { Button(tr("Done", "Færdig")) { reviewing = false } } }
       }
     }
+    .sheet(isPresented: $helping, onDismiss: helpClosed) { helpSheet }
     .onChange(of: controller.phase) { old, next in
-      if old == .finishingRoom, next == .betweenRooms, controller.reviewSource != nil, !controller.captureBudget.constrained { reviewing = true }
+      // a room was just saved: show "saved" first, not the next room's name picker
+      if old == .finishingRoom, next == .betweenRooms { nextRoom = false }
     }
     .onAppear { controller.begin() }
     .onChange(of: scenePhase) { _, phase in
@@ -97,77 +86,74 @@ struct CaptureScreen: View {
     .statusBarHidden()
   }
 
+  private var saveAndCloseTitle: String {
+    let n: Int = controller.rooms.count
+    return n == 1 ? tr("Save the room and finish", "Gem rummet, og afslut") : tr("Save \(n) rooms and finish", "Gem \(n) rum, og afslut")
+  }
+
+  private var discardTitle: String {
+    let n: Int = controller.rooms.count
+    if n == 0 { return tr("Throw this scan away", "Kassér scanningen") }
+    return n == 1 ? tr("Throw away the scan and its room", "Kassér scanningen og dens rum") : tr("Throw away the scan and its \(n) rooms", "Kassér scanningen og dens \(n) rum")
+  }
+
   // MARK: top
 
   private var topBar: some View {
-    HStack(alignment: .top) {
-      Button {
-        if controller.phase == .done { onClose() } else { confirmClose = true }
-      } label: {
-        Image(systemName: "xmark")
-          .font(.headline)
-          .frame(width: 44, height: 44)
-          .background(.ultraThinMaterial, in: Circle())
-      }
-      Spacer()
-      VStack(alignment: .trailing, spacing: 6) {
-        HStack(spacing: 10) {
-          if scanning {
-            VStack(spacing: 3) {
-              CoverageRing(percent: controller.stats.percent).frame(width: 44, height: 44)
-              Text("Photo detail").font(.system(size: 9, weight: .semibold))
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Photo detail, \(controller.stats.percent) percent of observed surfaces")
-          }
-          VStack(alignment: .trailing, spacing: 2) {
-            if scanning {
-              Text(controller.roomName).font(.headline)
-              Text(controller.meshReady ? "\(controller.coverage.walls.count) walls measured" : "Starting LiDAR…")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
-            }
-            Text("\(controller.rooms.count) room\(controller.rooms.count == 1 ? "" : "s") · \(controller.photoCount) photos")
-              .font(.caption.monospacedDigit())
-            if controller.phase != .relocalizing {
-              HStack(spacing: 6) {
-                AlignmentBadge(alignment: controller.alignment)
-                MapStatusDot(status: controller.mappingStatus)
-              }
-            }
-          }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
-        if controller.hasGhost, controller.alignment.method == "relocalized", controller.phase == .betweenRooms || scanning {
-          Toggle(isOn: $controller.ghostVisible) {
-            Label("Earlier scan", systemImage: controller.ghostVisible ? "eye" : "eye.slash")
-              .font(.caption.weight(.semibold))
-          }
-          .toggleStyle(.button)
-          .buttonStyle(.bordered)
-          .controlSize(.small)
-          .tint(.green)
-        }
-        if scanning {
-          liveMap
-        }
-      }
-    }
-    .padding(.horizontal)
-    .padding(.top, 8)
+    CaptureTopBar(
+      roomName: scanning ? controller.roomName : nil,
+      percent: controller.stats.percent,
+      onClose: { if controller.phase == .done { onClose() } else { confirmClose = true } },
+      onHelp: openHelp)
   }
 
-  /// Heading-up map: walls go green once a sharp photo sees them roughly head-on
-  private var liveMap: some View {
-    VStack(spacing: 4) {
-      CoverageMap(coverage: controller.coverage, camera: controller.cameraPose, photos: controller.photoPositions,
-                  redSpots: controller.stats.redSpots)
-        .frame(width: 130, height: 130)
+  private func openHelp() {
+    if scanning, !controller.paused {
+      controller.pause()
+      pausedForHelp = true
     }
-    .padding(8)
-    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+    helping = true
+  }
+
+  private func helpClosed() {
+    if pausedForHelp, controller.phase == .scanning, controller.paused { controller.resume() }
+    pausedForHelp = false
+  }
+
+  /// "?" during a scan: the five steps, plus the two things that left the main screen
+  private var helpSheet: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 14) {
+        Text(tr("How to scan", "Sådan scanner du")).font(.title2.weight(.bold)).foregroundStyle(Fieldwork.ink)
+        HowToScanSteps()
+        if scanning {
+          Button {
+            controller.takePhoto()
+            helping = false
+          } label: {
+            Label(tr("Take an extra photo now", "Tag et ekstra billede nu"), systemImage: "camera")
+          }
+          .buttonStyle(FieldworkButtonStyle(filled: false))
+          .disabled(!controller.canTakePhoto)
+        }
+        if controller.hasGhost, controller.alignment.method == "relocalized" {
+          Toggle(tr("Show my earlier scan", "Vis min tidligere scanning"), isOn: $controller.ghostVisible)
+            .font(.body.weight(.medium))
+            .foregroundStyle(Fieldwork.ink)
+            .tint(Fieldwork.green)
+            .padding(.horizontal, 18)
+            .frame(minHeight: 56)
+            .background(Fieldwork.card, in: Capsule())
+        }
+        Button(tr("Got it", "Forstået")) { helping = false }
+          .buttonStyle(FieldworkButtonStyle())
+      }
+      .padding(20)
+    }
+    .background(Fieldwork.paper)
+    .environment(\.colorScheme, .light)
+    .presentationDetents([.large])
+    .presentationDragIndicator(.visible)
   }
 
   // MARK: bottom
@@ -176,119 +162,166 @@ struct CaptureScreen: View {
   private var bottomPanel: some View {
     switch controller.phase {
     case .relocalizing:
-      RelocalizationPanel(controller: controller)
+      RelocalizationPanel(controller: controller).padding(.bottom, 8)
     case .betweenRooms:
       if controller.sessionNeedsRestart {
-        panel {
-          Label("Scan ended", systemImage: "exclamationmark.triangle.fill").font(.headline)
-          Text("The phone lost its position. The available room data has been saved. Finish this session, then start a new capture from the house screen.")
-            .font(.subheadline)
-          roomList
-          Button("Finish and keep saved rooms") { Task { await controller.finishSession() } }
-            .buttonStyle(.borderedProminent)
+        CaptureSheet {
+          SheetHeader(
+            icon: "exclamationmark.triangle.fill", iconColor: Fieldwork.amber,
+            title: tr("The scan stopped", "Scanningen stoppede"),
+            detail: tr("The phone lost its place in the room. What you scanned is saved. To scan more, start a new scan afterwards.",
+                       "Telefonen mistede sin plads i rummet. Det, du har scannet, er gemt. Start en ny scanning bagefter, hvis du vil scanne mere."))
+          Button(tr("Save and close", "Gem og luk")) { Task { await controller.finishSession() } }
+            .buttonStyle(FieldworkButtonStyle())
         }
-      } else { betweenRooms }
+      } else if let last = controller.rooms.last, !nextRoom {
+        savedPanel(last)
+      } else {
+        namePanel
+      }
     case .scanning:
       if controller.paused { pausedPanel } else { scanControls }
     case .finishingRoom:
-      status("Saving \(controller.roomName)…")
+      CaptureStatus(text: tr("Saving \(controller.roomName)…", "Gemmer \(controller.roomName)…"))
     case .finishing:
-      status(controller.finishingStep.isEmpty ? "Saving…" : controller.finishingStep)
+      CaptureStatus(text: controller.finishingStep.isEmpty ? tr("Saving…", "Gemmer…") : controller.finishingStep)
     case .done:
-      done
+      CaptureSheet {
+        SheetHeader(
+          icon: "checkmark", iconColor: Fieldwork.mint,
+          title: tr("All saved", "Alt er gemt"),
+          detail: tr("You'll find the room on the front page. Open it and tap Send scan.",
+                     "Du finder rummet på forsiden. Åbn det, og tryk på Send scanning."))
+        Button(tr("Close", "Luk"), action: onClose).buttonStyle(FieldworkButtonStyle())
+      }
     case .failed(let message):
-      panel {
-        Text("Couldn't save the scan").font(.headline)
-        Text(message).font(.footnote)
-        Text("Keep this screen open while freeing storage, then retry. Files already written are kept.").font(.caption)
-        Button("Retry saving") { Task { await controller.finishSession() } }.buttonStyle(.borderedProminent)
-        Button("Close", action: onClose).buttonStyle(.bordered)
+      CaptureSheet {
+        SheetHeader(
+          icon: "exclamationmark.triangle.fill", iconColor: Fieldwork.amber,
+          title: tr("Couldn't save the scan", "Scanningen kunne ikke gemmes"),
+          detail: tr("Free up some storage on the phone, then try again. Keep this screen open – nothing is lost.",
+                     "Frigør lidt plads på telefonen, og prøv igen. Lad denne skærm være åben – intet går tabt."))
+        Text(message).font(.footnote).foregroundStyle(Fieldwork.secondary).frame(maxWidth: .infinity, alignment: .center)
+        Button(tr("Try again", "Prøv igen")) { Task { await controller.finishSession() } }.buttonStyle(FieldworkButtonStyle())
+        Button(tr("Close", "Luk"), action: onClose).buttonStyle(FieldworkButtonStyle(filled: false))
       }
     }
   }
 
-  private var betweenRooms: some View {
-    panel {
-      if controller.rooms.isEmpty {
-        if controller.alignment.method == "relocalized" {
-          Text("You're lined up with \(controller.zoneName). The faint green is what you scanned before\(controller.priorPhotoCount > 0 ? "; surfaces its \(controller.priorPhotoCount) photos already cover start out green" : ""). Scan a new room, or rescan one to replace it.")
-            .font(.subheadline)
-        } else {
-          Text("Scan each room once: as you move, a triangle mesh appears. **Green** means good photo coverage, including aligned earlier scans. **Red** needs more photos. Areas without triangles still need scanning. The white outlines are the walls, doors and windows being measured. **Photo detail** measures photography on surfaces already seen by LiDAR; it is not the percentage of the room scanned. Save and review for missing areas.")
-            .font(.subheadline)
+  /// Right after a room is saved: done, or one more room
+  private func savedPanel(_ last: RoomRecord) -> some View {
+    CaptureSheet {
+      SheetHeader(
+        icon: "checkmark", iconColor: Fieldwork.mint,
+        title: tr("\(last.name) is saved", "\(last.name) er gemt"),
+        detail: controller.requiresFreshScan
+          ? tr("Nice work. To scan another room, tap I'm done and start a new scan.",
+               "Godt gået. Vil du scanne et rum mere, så tryk på Jeg er færdig, og start en ny scanning.")
+          : tr("Nice work. Want to scan the room next door too?", "Godt gået. Vil du også scanne rummet ved siden af?"))
+      Button {
+        Task { await controller.finishSession() }
+      } label: {
+        Label(tr("I'm done", "Jeg er færdig"), systemImage: "checkmark")
+      }
+      .buttonStyle(FieldworkButtonStyle())
+      if !controller.requiresFreshScan {
+        Button {
+          nextRoom = true
+        } label: {
+          Label(tr("Scan the next room", "Scan det næste rum"), systemImage: "viewfinder")
         }
-      } else {
-        CoverageMap(coverage: controller.coverage, camera: nil, photos: controller.photoPositions)
-          .frame(height: 150)
-          .frame(maxWidth: .infinity)
-        if let last = controller.rooms.last {
-          Text("\(last.name): \(last.photographedPercent.map { "\($0)% photo detail" } ?? "not measured") · \(last.detailPhotos ?? 0) photos\(last.mesh == nil ? " · no mesh" : "")")
-            .font(.footnote)
+        .buttonStyle(FieldworkButtonStyle(filled: false))
+      }
+      HStack {
+        if controller.reviewSource != nil {
+          Button(tr("Look at it in 3D", "Se den i 3D")) { reviewing = true }
         }
-        Button("Review saved room in 3D") { reviewing = true }.buttonStyle(.borderedProminent)
-        Text("Inspect the textured scan before leaving. Use coverage colours in the preview to check gaps.").font(.caption)
-        roomList
-        Text("Walk into the next room, then start it. Stay in this session so the rooms line up.")
+        Spacer()
+        Button(tr("Redo this room", "Tag rummet om"), action: controller.discardLastRoom)
+      }
+      .font(.footnote.weight(.semibold))
+      .foregroundStyle(Fieldwork.secondary)
+      .padding(.horizontal, 6)
+    }
+  }
+
+  /// Before a room: pick its name with one tap
+  private var namePanel: some View {
+    CaptureSheet {
+      Text(tr("Which room is this?", "Hvilket rum er det?"))
+        .font(.title2.weight(.bold))
+        .foregroundStyle(Fieldwork.ink)
+      if controller.rooms.isEmpty, controller.alignment.method == "relocalized" {
+        Text(tr("You're lined up with your earlier scan – it shows as a faint green.",
+                "Du er på linje med din tidligere scanning – den vises som svag grøn."))
           .font(.footnote)
-          .foregroundStyle(.secondary)
+          .foregroundStyle(Fieldwork.secondary)
       }
-      if controller.requiresFreshScan {
-        Text("This scan is saved. Finish this session, then tap Scan a room to continue with a fresh capture.").font(.headline)
+      FlowLayout(spacing: 8) {
+        // rooms scanned here before come first: picking one scans it again
+        ForEach(controller.existingRooms) { existing in
+          Button {
+            controller.selectRoom(existing)
+          } label: {
+            RoomChip(name: existing.name, selected: controller.selectedRoomID != nil && controller.roomName == existing.name, rescan: true)
+          }
+          .buttonStyle(.plain)
+        }
+        ForEach(suggestions, id: \.self) { name in
+          Button {
+            controller.selectedRoomID = nil
+            controller.roomName = name
+            nameFocused = false
+          } label: {
+            RoomChip(name: name, selected: controller.selectedRoomID == nil && controller.roomName == name, rescan: false)
+          }
+          .buttonStyle(.plain)
+        }
       }
-      Text("Which room are you in?").font(.subheadline.weight(.semibold))
-      TextField("Room name", text: $controller.roomName)
-        .textFieldStyle(.roundedBorder)
+      TextField(tr("Or type a name…", "Eller skriv et navn…"), text: $controller.roomName)
+        .font(.body)
+        .foregroundStyle(Fieldwork.ink)
         .submitLabel(.go)
         .focused($nameFocused)
         .onSubmit(controller.startRoom)
-      ScrollView(.horizontal, showsIndicators: false) {
-        HStack(spacing: 6) {
-          // rooms scanned before in this area first: picking one rescans (replaces) it
-          ForEach(controller.existingRooms) { existing in
-            let name = existing.name
-            Button {
-              controller.selectRoom(existing)
-            } label: {
-              Label(name, systemImage: "arrow.triangle.2.circlepath")
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .tint(controller.roomName == name ? .accentColor : .green)
-          }
-          ForEach(Self.roomSuggestions.filter { n in !scannedHere(n) && !controller.existingRoomNames.contains { HouseProject.roomKey($0) == HouseProject.roomKey(n) } }, id: \.self) { name in
-            Button(name) { controller.selectedRoomID = nil; controller.roomName = name }
-              .buttonStyle(.bordered)
-              .controlSize(.small)
-              .tint(controller.roomName == name ? .accentColor : .secondary)
-          }
+        .padding(.horizontal, 18)
+        .frame(height: 50)
+        .background(Fieldwork.card, in: Capsule())
+        .overlay(Capsule().strokeBorder(Fieldwork.rule, lineWidth: 1))
+      if controller.selectedRoomID != nil {
+        Text(tr("This replaces your earlier scan of \(controller.roomName). The old one is kept in its history.",
+                "Dette erstatter din tidligere scanning af \(controller.roomName). Den gamle gemmes i historikken."))
+          .font(.footnote)
+          .foregroundStyle(Fieldwork.secondary)
+      }
+      if controller.rooms.isEmpty, !nameFocused {
+        HStack(spacing: 8) {
+          ScanTip(icon: "lightbulb", text: tr("Lights on", "Tænd lyset"))
+          ScanTip(icon: "sparkles", text: tr("Tidy up a bit", "Ryd lidt op"))
+          ScanTip(icon: "tortoise", text: tr("Move slowly", "Gå langsomt"))
         }
       }
-      if controller.selectedRoomID != nil {
-        Text("Rescan: this becomes \(controller.roomName)'s active scan (the old one stays in its history).")
-          .font(.caption2)
-          .foregroundStyle(.secondary)
-      }
-      Toggle("High-resolution automatic photos", isOn: $controller.highResolutionPhotos)
-        .font(.subheadline)
-      Text("Regular photos use camera frames for a lighter scan. High-resolution photos add processing and are limited to one request every 3 seconds while the phone is cool. The shutter always saves a regular photo.")
-        .font(.caption).foregroundStyle(.secondary)
       Button {
         controller.startRoom()
       } label: {
-        Label(controller.canStartRoom ? "Scan \(controller.roomName)" : "Name the room to start", systemImage: "viewfinder")
-          .frame(maxWidth: .infinity)
+        Label(tr("Start scanning", "Start scanningen"), systemImage: "viewfinder")
       }
-      .buttonStyle(.borderedProminent)
-      .controlSize(.large)
+      .buttonStyle(FieldworkButtonStyle())
       .disabled(!controller.canStartRoom)
       if !controller.rooms.isEmpty {
-        HStack {
-          Button("Redo last room", role: .destructive, action: controller.discardLastRoom)
-          Spacer()
-          Button("Finish session") { Task { await controller.finishSession() } }
-            .buttonStyle(.bordered)
-        }
+        Button(tr("Back", "Tilbage")) { nextRoom = false }
+          .font(.footnote.weight(.semibold))
+          .foregroundStyle(Fieldwork.secondary)
+          .frame(maxWidth: .infinity)
       }
+    }
+  }
+
+  private var suggestions: [String] {
+    Self.roomSuggestions.filter { (n: String) -> Bool in
+      if scannedHere(n) { return false }
+      let key: String = HouseProject.roomKey(n)
+      return !controller.existingRoomNames.contains { (existing: String) -> Bool in HouseProject.roomKey(existing) == key }
     }
   }
 
@@ -297,85 +330,73 @@ struct CaptureScreen: View {
   }
 
   private var pausedPanel: some View {
-    panel {
-      Label("Paused", systemImage: "pause.circle.fill").font(.headline)
-      Text("No photos, depth or coverage while paused. Tracking keeps running: keep the camera pointed at the room (not the floor or your pocket) so it doesn't lose its place.")
-        .font(.footnote)
-        .foregroundStyle(.secondary)
+    CaptureSheet {
+      SheetHeader(
+        icon: "pause.fill", iconColor: Fieldwork.rule,
+        title: tr("Paused", "På pause"),
+        detail: tr("Keep the phone pointed at the room, so it doesn't lose its place.",
+                   "Hold telefonen rettet mod rummet, så den ikke mister sin plads."))
       Button {
         controller.resume()
       } label: {
-        Label("Resume \(controller.roomName)", systemImage: "play.fill").frame(maxWidth: .infinity)
+        Label(tr("Continue scanning", "Fortsæt scanningen"), systemImage: "play.fill")
       }
-      .buttonStyle(.borderedProminent)
-      .controlSize(.large)
-      Button("Finish room and save what is available", action: controller.finishRoom)
-        .buttonStyle(.bordered)
-    }
-  }
-
-  private var roomList: some View {
-    VStack(alignment: .leading, spacing: 4) {
-      ForEach(controller.rooms) { room in
-        HStack {
-          Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-          Text(room.name)
-          Spacer()
-          if let pc = room.photographedPercent {
-            Text("\(pc)% photo detail").font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(pc >= 85 ? .green : .orange)
-          }
-          Text("\(room.walls)w \(room.doors + room.openings)d \(room.windows)win \(room.objects)obj")
-            .font(.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
-        }
-      }
+      .buttonStyle(FieldworkButtonStyle())
+      Button(tr("Finish room", "Afslut rummet"), action: controller.finishRoom)
+        .buttonStyle(FieldworkButtonStyle(filled: false))
     }
   }
 
   private var scanControls: some View {
     VStack(spacing: 10) {
       if controller.captureReady {
-        // one instruction at a time: the scan helper's hint first, else the coverage tips
-        ScanHelperHUD(helper: controller.scanHelper, fallback: coverageTips)
+        // one instruction at a time: the scan helper's hint first, else the app's own guidance
+        ScanHelperHUD(helper: controller.scanHelper, fallback: guidance)
         ObjectPassCard(helper: controller.scanHelper)
-        if controller.captureBudget.constrained { Text("Reducing background capture to keep scanning responsive.").font(.caption).foregroundStyle(.white) }
+      } else {
+        InstructionCard(instruction: ScanInstruction(
+          icon: "viewfinder", title: tr("Getting ready…", "Gør klar…"),
+          detail: tr("Hold the phone up and look around the room.", "Hold telefonen op, og kig rundt i rummet.")))
       }
-      HStack(spacing: 14) {
-        Legend()
-        Button(action: controller.pause) {
-          Image(systemName: "pause.fill")
-        }
-        .buttonStyle(.bordered)
-        shutter
-        Button(controller.quality.ready ? "Finish room ✓" : "Save room", action: finishTapped)
-          .buttonStyle(.borderedProminent)
-          .tint(controller.quality.ready ? .green : .accentColor)
-          .controlSize(.large)
-      }
+      CaptureControls(ready: controller.quality.ready, onPause: controller.pause, onFinish: finishTapped)
     }
-    .padding(.horizontal)
+    .padding(.horizontal, 12)
+    .padding(.bottom, 8)
   }
 
-  private var shutter: some View {
-    Button(action: controller.takePhoto) {
-      Image(systemName: "camera.fill")
-        .font(.title2)
-        .frame(width: 60, height: 60)
-        .background(.white, in: Circle())
-        .foregroundStyle(.black)
-    }
-    .disabled(!controller.canTakePhoto)
-    .opacity(controller.canTakePhoto ? 1 : 0.4)
-    .accessibilityLabel("Take reference photo")
+  /// What the instruction card says when the scan helper has nothing more urgent
+  private var guidance: ScanInstruction {
+    Self.guidance(percent: controller.stats.percent, ready: controller.quality.ready,
+                  plateau: controller.coveragePlateau, roomPlan: controller.instruction)
   }
 
-  private var coverageTips: [String] {
-    var tips: [String] = []
-    if controller.coveragePlateau && !controller.quality.ready {
-      tips.append("Photo detail isn't improving much. You can save and review what you have; you don't need to keep circling.")
+  static func guidance(percent: Int, ready: Bool, plateau: Bool, roomPlan: String?) -> ScanInstruction {
+    if ready {
+      return ScanInstruction(
+        icon: "checkmark", title: tr("The room is done", "Rummet er færdigt"),
+        detail: tr("Tap Finish room to save it.", "Tryk på Afslut rummet for at gemme det."), tone: .ready)
     }
-    tips.append(controller.quality.ready ? controller.quality.message : (controller.instruction ?? controller.quality.message))
-    return tips
+    if plateau {
+      return ScanInstruction(
+        icon: "checkmark", title: tr("You can finish now", "Du kan afslutte nu"),
+        detail: tr("It isn't getting much better. Tap Finish room.", "Det bliver ikke meget bedre. Tryk på Afslut rummet."))
+    }
+    if let text = roomPlan, !text.isEmpty {
+      return ScanInstruction(icon: "viewfinder", title: text, detail: "")
+    }
+    if percent < 15 {
+      return ScanInstruction(
+        icon: "viewfinder", title: tr("Turn the white dots green", "Gør de hvide prikker grønne"),
+        detail: tr("Point at walls, floor and furniture. Move slowly.", "Peg på vægge, gulv og møbler. Gå langsomt."))
+    }
+    if percent < 80 {
+      return ScanInstruction(
+        icon: "viewfinder", title: tr("Keep going – look for white dots", "Bliv ved – kig efter hvide prikker"),
+        detail: tr("White dots still need a look. Green is done.", "Hvide prikker mangler stadig. Grøn er færdig."))
+    }
+    return ScanInstruction(
+      icon: "viewfinder", title: tr("Almost there", "Næsten færdig"),
+      detail: tr("Find the last white dots – also low down and up high.", "Find de sidste hvide prikker – også lavt og højt."))
   }
 
   /// Before finishing: one simple sheet when hard spots or big gaps remain. Never blocks finishing.
@@ -399,89 +420,276 @@ struct CaptureScreen: View {
 
   private func pullOutSheet(_ ask: ScanHelper.PullOut) -> some View {
     VStack(spacing: 14) {
-      Image(systemName: "chair.fill").font(.title).foregroundStyle(.orange)
-      Text(ScanHelperText.pullOutTitle(ask.name)).font(.title3.weight(.semibold)).multilineTextAlignment(.center)
-      Text(ScanHelperText.pullOutDetail).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+      SheetHeader(icon: "chair.fill", iconColor: Fieldwork.amber, title: ScanHelperText.pullOutTitle(ask.name), detail: ScanHelperText.pullOutDetail)
       Button {
         pullOutAsk = nil
         controller.scanHelper.startPass(ask.id)
       } label: {
-        Text(ScanHelperText.start).frame(maxWidth: .infinity)
+        Text(ScanHelperText.start)
       }
-      .buttonStyle(.borderedProminent)
-      .controlSize(.large)
+      .buttonStyle(FieldworkButtonStyle())
       Button(ScanHelperText.skip) {
         pullOutAsk = nil
         controller.scanHelper.skipPullOut(ask.id)
         // then the next ask (or the usual finish check), after this sheet has closed
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { finishTapped() }
       }
-      .font(.footnote)
+      .font(.footnote.weight(.semibold))
+      .foregroundStyle(Fieldwork.secondary)
     }
-    .padding()
-    .presentationDetents([.height(330)])
+    .padding(20)
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(Fieldwork.paper)
+    .environment(\.colorScheme, .light)
+    .presentationDetents([.height(380)])
+    .presentationDragIndicator(.visible)
   }
 
   private var almostDoneSheet: some View {
     VStack(spacing: 14) {
-      Text(ScanHelperText.almostDone(spots: almostDoneSpots, objects: almostDoneObjects)).font(.title3.weight(.semibold)).multilineTextAlignment(.center)
-      Text(almostDoneObjects.isEmpty ? ScanHelperText.almostDoneDetail : ScanHelperText.objectsDetail).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+      SheetHeader(
+        icon: "scope", iconColor: Fieldwork.amber,
+        title: ScanHelperText.almostDone(spots: almostDoneSpots, objects: almostDoneObjects),
+        detail: almostDoneObjects.isEmpty ? ScanHelperText.almostDoneDetail : ScanHelperText.objectsDetail)
       Button {
         almostDone = false
         controller.scanHelper.startGuide()
       } label: {
-        Text(ScanHelperText.showMe).frame(maxWidth: .infinity)
+        Label(ScanHelperText.showMe, systemImage: "scope")
       }
-      .buttonStyle(.borderedProminent)
-      .controlSize(.large)
+      .buttonStyle(FieldworkButtonStyle())
       Button(ScanHelperText.finishAnyway) {
         almostDone = false
         controller.finishRoom()
       }
-      .font(.footnote)
+      .font(.footnote.weight(.semibold))
+      .foregroundStyle(Fieldwork.secondary)
     }
-    .padding()
-    .presentationDetents([.height(310)])
+    .padding(20)
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(Fieldwork.paper)
+    .environment(\.colorScheme, .light)
+    .presentationDetents([.height(360)])
+    .presentationDragIndicator(.visible)
   }
+}
 
-  private func tip(_ text: String) -> some View {
-    Text(text)
-      .font(.caption)
-      .multilineTextAlignment(.center)
-      .padding(8)
-      .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
-  }
+// MARK: - pieces (plain values in, so they can be shown without a camera)
 
-  private var done: some View {
-    panel {
-      Label("Saved", systemImage: "checkmark.seal.fill").font(.headline).foregroundStyle(.green)
-      roomList
-      HStack(spacing: 8) {
-        AlignmentBadge(alignment: controller.alignment)
-        Text(controller.mapSummary ?? "Map not saved").font(.caption).foregroundStyle(.secondary)
+/// Close, the room's name with its progress, and help
+struct CaptureTopBar: View {
+  var roomName: String?
+  var percent: Int
+  var onClose: () -> Void
+  var onHelp: () -> Void
+
+  var body: some View {
+    HStack(spacing: 10) {
+      Button(action: onClose) { GlassIcon(systemName: "xmark") }
+        .accessibilityLabel(tr("Close", "Luk"))
+      Spacer(minLength: 0)
+      if let roomName {
+        HStack(spacing: 9) {
+          CoverageRing(percent: percent, showsNumber: false).frame(width: 20, height: 20)
+          Text(roomName).font(.subheadline.weight(.semibold)).foregroundStyle(Color.white).lineLimit(1)
+          Text("\(percent)%").font(.subheadline.weight(.semibold).monospacedDigit()).foregroundStyle(Fieldwork.mint)
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 44)
+        .background(Fieldwork.glass, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 1))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(tr("\(roomName), \(percent) percent done", "\(roomName), \(percent) procent færdig"))
       }
-      Text("Come back any time and tap **Scan a room**, or open a saved room and choose **Continue scanning from this room**. Share from the house screen (AirDrop the .zip to your Mac).")
+      Spacer(minLength: 0)
+      Button(action: onHelp) { GlassIcon(systemName: "questionmark") }
+        .accessibilityLabel(tr("Help", "Hjælp"))
+    }
+    .padding(.horizontal, 14)
+    .padding(.top, 6)
+  }
+}
+
+/// Pause and the one big button
+struct CaptureControls: View {
+  var ready: Bool
+  var onPause: () -> Void
+  var onFinish: () -> Void
+
+  var body: some View {
+    HStack(spacing: 10) {
+      Button(action: onPause) { GlassIcon(systemName: "pause.fill", size: 56) }
+        .accessibilityLabel(tr("Pause", "Pause"))
+      Button(action: onFinish) {
+        if ready {
+          Label(tr("Finish room", "Afslut rummet"), systemImage: "checkmark")
+        } else {
+          Text(tr("Finish room", "Afslut rummet"))
+        }
+      }
+      .buttonStyle(CaptureButtonStyle(ready: ready))
+    }
+    .frame(maxWidth: 520)
+  }
+}
+
+/// A paper sheet that rises from the bottom of the camera view
+struct CaptureSheet<Content: View>: View {
+  @ViewBuilder var content: () -> Content
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      Capsule().fill(Fieldwork.rule).frame(width: 40, height: 5).frame(maxWidth: .infinity)
+      content()
+    }
+    .padding(.horizontal, 20)
+    .padding(.top, 10)
+    .padding(.bottom, 12)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(
+      UnevenRoundedRectangle(topLeadingRadius: 30, topTrailingRadius: 30, style: .continuous)
+        .fill(Fieldwork.paper)
+        .ignoresSafeArea(edges: .bottom))
+    .environment(\.colorScheme, .light)
+  }
+}
+
+/// Round icon, a title and one or two lines, centred
+struct SheetHeader: View {
+  var icon: String
+  var iconColor: Color
+  var title: String
+  var detail: String
+
+  var body: some View {
+    VStack(spacing: 10) {
+      Image(systemName: icon)
+        .font(.system(size: 24, weight: .bold))
+        .foregroundStyle(Fieldwork.ink)
+        .frame(width: 60, height: 60)
+        .background(iconColor, in: Circle())
+      Text(title).font(.title3.weight(.bold)).foregroundStyle(Fieldwork.ink).multilineTextAlignment(.center)
+      if !detail.isEmpty {
+        Text(detail).font(.subheadline).foregroundStyle(Fieldwork.secondary).multilineTextAlignment(.center)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+    .frame(maxWidth: .infinity)
+    .padding(.top, 4)
+  }
+}
+
+struct RoomChip: View {
+  var name: String
+  var selected: Bool
+  var rescan: Bool
+
+  var body: some View {
+    HStack(spacing: 6) {
+      if rescan { Image(systemName: "arrow.triangle.2.circlepath").font(.caption.weight(.semibold)) }
+      Text(name).font(.subheadline.weight(.medium))
+    }
+    .padding(.horizontal, 15)
+    .frame(height: 40)
+    .foregroundStyle(selected ? Color.white : Fieldwork.ink)
+    .background(selected ? Fieldwork.green : Fieldwork.card, in: Capsule())
+    .overlay(Capsule().strokeBorder(Fieldwork.rule, lineWidth: selected ? 0 : 1))
+    .contentShape(Capsule())
+  }
+}
+
+struct ScanTip: View {
+  var icon: String
+  var text: String
+
+  var body: some View {
+    VStack(spacing: 6) {
+      Image(systemName: icon).font(.system(size: 17, weight: .medium)).foregroundStyle(Fieldwork.green)
+      Text(text).font(.caption.weight(.medium)).foregroundStyle(Fieldwork.secondary).lineLimit(1).minimumScaleFactor(0.8)
+    }
+    .frame(maxWidth: .infinity)
+    .padding(.vertical, 10)
+    .background(Fieldwork.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+  }
+}
+
+/// Short good news at the top ("Everything is covered")
+struct CaptureNotice: View {
+  var text: String
+  var body: some View {
+    Label(text, systemImage: "checkmark.circle.fill")
+      .font(.footnote.weight(.semibold))
+      .foregroundStyle(Fieldwork.ink)
+      .padding(.horizontal, 14)
+      .frame(minHeight: 36)
+      .background(Fieldwork.mint, in: Capsule())
+      .padding(.horizontal, 14)
+  }
+}
+
+/// Something went wrong, in plain words
+struct CaptureWarning: View {
+  var text: String
+  var body: some View {
+    HStack(alignment: .top, spacing: 10) {
+      Image(systemName: "exclamationmark.triangle.fill").font(.subheadline)
+      Text(text).font(.footnote.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+      Spacer(minLength: 0)
+    }
+    .foregroundStyle(Fieldwork.ink)
+    .padding(14)
+    .frame(maxWidth: 520, alignment: .leading)
+    .background(Fieldwork.amber, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+  }
+}
+
+/// The phone lost its place: where to point it, and a way out
+struct TrackingIssueCard: View {
+  var message: String
+  var photo: URL?
+  var onSave: () -> Void
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Label(tr("Finding your place again", "Finder din plads igen"), systemImage: "location.viewfinder")
+        .font(.headline)
+      Text(message).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+      if let photo, let image = UIImage(contentsOfFile: photo.path) {
+        HStack(spacing: 12) {
+          Image(uiImage: image).resizable().scaledToFill().frame(width: 84, height: 84)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+          Text(tr("Point the phone at this view again and move slowly.", "Peg telefonen mod dette igen, og bevæg den langsomt."))
+            .font(.footnote)
+        }
+      }
+      Text(tr("Your photos are safe. Scanning continues by itself.", "Dine billeder er gemt. Scanningen fortsætter af sig selv."))
         .font(.footnote)
-        .foregroundStyle(.secondary)
-      Button("Close", action: onClose).buttonStyle(.borderedProminent)
+        .opacity(0.75)
+      Button(tr("Save what I have", "Gem det, jeg har"), action: onSave)
+        .font(.footnote.weight(.semibold))
+        .padding(.horizontal, 14)
+        .frame(height: 36)
+        .background(Fieldwork.ink.opacity(0.12), in: Capsule())
     }
+    .foregroundStyle(Fieldwork.ink)
+    .padding(16)
+    .frame(maxWidth: 520, alignment: .leading)
+    .background(Fieldwork.amber, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
   }
+}
 
-  private func status(_ text: String) -> some View {
-    panel {
-      HStack(spacing: 12) {
-        ProgressView()
-        Text(text)
-      }
+/// "Saving…"
+struct CaptureStatus: View {
+  var text: String
+  var body: some View {
+    HStack(spacing: 12) {
+      ProgressView().tint(Color.white)
+      Text(text).font(.subheadline.weight(.semibold)).foregroundStyle(Color.white)
     }
-  }
-
-  private func panel<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-    VStack(alignment: .leading, spacing: 12, content: content)
-      .padding()
-      .frame(maxWidth: 500)
-      .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
-      .padding(.horizontal)
+    .padding(.horizontal, 20)
+    .frame(minHeight: 56)
+    .background(Fieldwork.glass, in: Capsule())
+    .padding(.bottom, 12)
   }
 }
 
@@ -501,7 +709,7 @@ private struct RelocalizationPanel: View {
       Text(message).font(.subheadline)
       if r.stage == .checking {
         ProgressView(value: Double(r.progress))
-          .tint(.green)
+          .tint(Fieldwork.mint)
         if let c = r.check, c.known > 0 {
           Text("\(Int((c.wallKnown > 0 ? c.wallFraction : c.inlierFraction) * 100))% of the walls you see match\(c.median.map { String(format: " · off by %.1f cm", $0 * 100) } ?? "")")
             .font(.caption.monospacedDigit())
@@ -546,10 +754,13 @@ private struct RelocalizationPanel: View {
         }
       }
     }
-    .padding()
-    .frame(maxWidth: 500)
-    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
-    .padding(.horizontal)
+    .padding(20)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .foregroundStyle(Fieldwork.ink)
+    .tint(Fieldwork.green)
+    .background(Fieldwork.paper, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+    .environment(\.colorScheme, .light)
+    .padding(.horizontal, 10)
   }
 
   private var isFailed: Bool {
@@ -617,65 +828,34 @@ struct AlignmentBadge: View {
   var alignment: HouseProject.Alignment
   var body: some View {
     let (text, color): (String, Color) = switch alignment.method {
-    case "first": ("New scan", .blue)
-    case "relocalized": (alignment.residualMeters.map { String(format: "Matched ±%.1f cm", $0 * 100) } ?? "Matched", .green)
-    case "unaligned": ("Not connected yet", .orange)
-    case "manual", "icp": ("Connected", .teal)
+    case "first": ("New scan", Fieldwork.secondary)
+    case "relocalized": (alignment.residualMeters.map { String(format: "Matched ±%.1f cm", $0 * 100) } ?? "Matched", Fieldwork.green)
+    case "unaligned": ("Not connected yet", Color(red: 0.72, green: 0.45, blue: 0.0))
+    case "manual", "icp": ("Connected", Fieldwork.green)
     default: (alignment.method, .gray)
     }
     Text(text)
       .font(.caption2.weight(.semibold))
       .padding(.horizontal, 6).padding(.vertical, 2)
-      .background(color.opacity(0.25), in: Capsule())
+      .background(color.opacity(0.14), in: Capsule())
       .foregroundStyle(color)
-  }
-}
-
-/// ARKit's world-mapping status: green once the map is good enough to save
-private struct MapStatusDot: View {
-  var status: ARFrame.WorldMappingStatus
-  var body: some View {
-    let (text, color): (String, Color) = switch status {
-    case .mapped: ("map", .green)
-    case .extending: ("map", .yellow)
-    case .limited: ("map", .orange)
-    default: ("map", .gray)
-    }
-    HStack(spacing: 3) {
-      Circle().fill(color).frame(width: 6, height: 6)
-      Text(text).font(.caption2)
-    }
   }
 }
 
 /// Percent photographed, as a ring
 struct CoverageRing: View {
   var percent: Int
+  var showsNumber = true
   var body: some View {
     ZStack {
-      Circle().stroke(.white.opacity(0.25), lineWidth: 5)
+      Circle().stroke(.white.opacity(0.25), lineWidth: showsNumber ? 5 : 3)
       Circle()
         .trim(from: 0, to: CGFloat(min(100, percent)) / 100)
-        .stroke(percent >= 85 ? Color.green : percent >= 50 ? .orange : .red, style: StrokeStyle(lineWidth: 5, lineCap: .round))
+        .stroke(Fieldwork.mint, style: StrokeStyle(lineWidth: showsNumber ? 5 : 3, lineCap: .round))
         .rotationEffect(.degrees(-90))
         .animation(.easeOut(duration: 0.4), value: percent)
-      Text("\(percent)%").font(.caption2.monospacedDigit().weight(.bold))
+      if showsNumber { Text("\(percent)%").font(.caption2.monospacedDigit().weight(.bold)) }
     }
-  }
-}
-
-private struct Legend: View {
-  var body: some View {
-    VStack(alignment: .leading, spacing: 2) {
-      ForEach([(Color.red, "needs photos"), (.green, "captured"), (ScanHelperHUD.purple, ScanHelperText.legendHardSpot), (.orange, ScanHelperText.legendObject)], id: \.1) { color, label in
-        HStack(spacing: 4) {
-          Circle().fill(color).frame(width: 7, height: 7)
-          Text(label).font(.system(size: 9))
-        }
-      }
-    }
-    .padding(6)
-    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
   }
 }
 

@@ -1,0 +1,92 @@
+name: App screenshots (simulator)
+
+# Builds the app for the iPhone simulator and takes a picture of every screen with made-up
+# content ("-demo <screen>", see apps/house-capture/HouseCapture/DemoGallery.swift).
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'apps/house-capture/**'
+      - '.github/workflows/ios-screens.yml'
+
+jobs:
+  screens:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pick newest Xcode
+        run: |
+          XC=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          echo "Using $XC"
+          sudo xcode-select -s "$XC"
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate project
+        working-directory: apps/house-capture
+        run: xcodegen generate
+
+      - name: Build for the simulator
+        working-directory: apps/house-capture
+        run: |
+          xcodebuild -project HouseCapture.xcodeproj -scheme HouseCapture \
+            -configuration Debug -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build-sim \
+            CODE_SIGNING_ALLOWED=NO build
+
+      - name: Take screenshots
+        working-directory: apps/house-capture
+        run: |
+          xcrun simctl list devices available
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, re, sys
+          devices = json.load(sys.stdin)["devices"]
+          found = []
+          for runtime, items in devices.items():
+              m = re.search(r"iOS-(\d+)-(\d+)", runtime)
+              if not m:
+                  continue
+              version = (int(m.group(1)), int(m.group(2)))
+              for d in items:
+                  name = d["name"]
+                  if not name.startswith("iPhone"):
+                      continue
+                  rank = 2 if "Pro Max" in name else (1 if "Pro" in name else 0)
+                  found.append((version, rank, name, d["udid"]))
+          found.sort()
+          print(found[-1][3])
+          ')
+          echo "Simulator: $UDID"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl status_bar "$UDID" override --time "9:41" --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3 || true
+          APP=build-sim/Build/Products/Debug-iphonesimulator/HouseCapture.app
+          BUNDLE=com.wesbos.housecapture
+          xcrun simctl install "$UDID" "$APP"
+          mkdir -p shots/en shots/da
+          # warm up: the first launch after boot is slow
+          xcrun simctl launch "$UDID" "$BUNDLE" -demo help
+          sleep 25
+          xcrun simctl terminate "$UDID" "$BUNDLE" || true
+          SCREENS="home-empty home room room-gaps viewer viewer-plan help info scan-name scan-start scan-half scan-target scan-warning scan-done scan-almost scan-saved scan-simple"
+          shoot() {
+            xcrun simctl launch "$UDID" "$BUNDLE" -demo "$1" $3
+            sleep 9
+            xcrun simctl io "$UDID" screenshot "shots/$2/$1.png"
+            xcrun simctl terminate "$UDID" "$BUNDLE" || true
+            sleep 1
+          }
+          for name in $SCREENS; do shoot "$name" en ""; done
+          for name in $SCREENS; do shoot "$name" da "-AppleLanguages (da) -AppleLocale da_DK"; done
+          ls -la shots/en shots/da
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: app-screenshots
+          path: apps/house-capture/shots

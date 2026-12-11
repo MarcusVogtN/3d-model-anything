@@ -667,6 +667,15 @@ struct PreviewScreen: View {
           }
         }
       }
+      if model.styles.count > 1 {
+        Section(tr("Look", "Udseende")) {
+          ForEach(model.styles) { s in
+            Button { model.setStyle(s) } label: {
+              Label(s.title, systemImage: model.style == s ? "checkmark" : s.icon)
+            }
+          }
+        }
+      }
       Section {
         Toggle("Surroundings", isOn: Binding(get: { model.showSurroundings }, set: { model.setSurroundings($0) }))
         Toggle("Statistics", isOn: $model.showStats)
@@ -675,7 +684,7 @@ struct PreviewScreen: View {
         }
       }
     } label: {
-      Image(systemName: "line.3.horizontal.decrease")
+      Image(systemName: "ellipsis")
         .font(.system(size: 17, weight: .semibold))
         .frame(width: 44, height: 44)
         .contentShape(Circle())
@@ -728,12 +737,9 @@ struct PreviewScreen: View {
   private var toolRail: some View {
     VStack(spacing: 10) {
       GlassIconButton(icon: "scope") { model.resetView() }
-      GlassIconButton(icon: model.plan ? "view.3d" : "map", active: model.plan) { model.togglePlan() }
-        .disabled(model.walkthrough)
-      if !model.photos.isEmpty {
-        GlassIconButton(icon: "camera.viewfinder", active: model.walkthrough) { model.toggleWalkthrough() }
-      }
+        .accessibilityLabel(tr("Back to the start view", "Tilbage til startvisning"))
       GlassIconButton(icon: "ruler", active: model.measuring) { model.toggleMeasure() }
+        .accessibilityLabel(tr("Measure", "Mål"))
     }
   }
 
@@ -741,10 +747,12 @@ struct PreviewScreen: View {
 
   @ViewBuilder private var bottom: some View {
     if model.walkthrough {
-      WalkthroughPanel(model: model)
-        .padding(.horizontal, 12)
-        .padding(.bottom, 4)
-        .transition(.move(edge: .bottom).combined(with: .opacity))
+      VStack(spacing: 10) {
+        WalkthroughPanel(model: model).padding(.horizontal, 12)
+        modePicker
+      }
+      .padding(.bottom, 4)
+      .transition(.move(edge: .bottom).combined(with: .opacity))
     } else {
       VStack(spacing: 10) {
         HStack(alignment: .bottom) {
@@ -753,7 +761,7 @@ struct PreviewScreen: View {
           legend
         }
         .padding(.horizontal, 20)
-        stylePicker
+        modePicker
       }
       .padding(.bottom, 4)
       .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -772,21 +780,45 @@ struct PreviewScreen: View {
     }
   }
 
-  private var stylePicker: some View {
+  /// 0 = 3D, 1 = floor plan, 2 = the photos
+  private var mode: Int { model.walkthrough ? 2 : (model.plan ? 1 : 0) }
+
+  private func setMode(_ m: Int) {
+    guard m != mode else { return }
+    if m == 2 {
+      if model.plan { model.togglePlan() }
+      if !model.walkthrough { model.toggleWalkthrough() }
+    } else {
+      if model.walkthrough { model.toggleWalkthrough() }
+      if model.plan != (m == 1) { model.togglePlan() }
+    }
+  }
+
+  private var modeChoices: [PreviewModeChoice] {
+    var out: [PreviewModeChoice] = [
+      PreviewModeChoice(id: 0, icon: "view.3d", title: tr("3D", "3D")),
+      PreviewModeChoice(id: 1, icon: "map", title: tr("Floor plan", "Plantegning")),
+    ]
+    if !model.photos.isEmpty { out.append(PreviewModeChoice(id: 2, icon: "photo.on.rectangle", title: tr("Photos", "Billeder"))) }
+    return out
+  }
+
+  private var modePicker: some View {
     HStack(spacing: 2) {
-      ForEach(model.styles) { s in
+      ForEach(modeChoices) { (choice: PreviewModeChoice) in
         Button {
-          withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { model.setStyle(s) }
+          withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { setMode(choice.id) }
         } label: {
-          VStack(spacing: 3) {
-            Image(systemName: s.icon).font(.system(size: 17, weight: .medium)).frame(height: 22)
-            Text(s.title).font(.system(size: 10, weight: .semibold))
+          HStack(spacing: 7) {
+            Image(systemName: choice.icon).font(.system(size: 15, weight: .semibold))
+            Text(choice.title).font(.subheadline.weight(.semibold)).lineLimit(1)
           }
-          .frame(width: 58, height: 52)
-          .foregroundStyle(model.style == s ? Color.black : Color.white)
+          .padding(.horizontal, 16)
+          .frame(height: 46)
+          .foregroundStyle(mode == choice.id ? Color.black : Color.white)
           .background {
-            if model.style == s {
-              Capsule().fill(PreviewTheme.accent).matchedGeometryEffect(id: "style", in: styleNS)
+            if mode == choice.id {
+              Capsule().fill(PreviewTheme.accent).matchedGeometryEffect(id: "mode", in: styleNS)
             }
           }
           .contentShape(Capsule())
@@ -801,8 +833,14 @@ struct PreviewScreen: View {
 
 // MARK: - pieces
 
+struct PreviewModeChoice: Identifiable {
+  let id: Int
+  let icon: String
+  let title: String
+}
+
 enum PreviewTheme {
-  static let accent = Color(red: 1, green: 0.84, blue: 0.30)
+  static let accent = Fieldwork.mint
 }
 
 struct PreviewSceneView: UIViewRepresentable {
