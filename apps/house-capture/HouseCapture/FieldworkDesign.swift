@@ -20,7 +20,7 @@ func friendlyDate(_ date: Date) -> String {
 
 /// Whether this device can scan (needs LiDAR)
 enum ScanDevice {
-  static var canScan: Bool {
+  @MainActor static var canScan: Bool {
     #if DEBUG
     // the simulator's screenshot mode shows the screens the way a phone with LiDAR does
     if DemoGallery.screen != nil { return true }
